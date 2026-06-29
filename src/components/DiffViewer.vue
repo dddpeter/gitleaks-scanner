@@ -18,8 +18,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject, type Ref } from 'vue'
 import { NCard, NText, NEmpty } from 'naive-ui'
+
+const darkMode = inject<Ref<boolean>>('darkMode', { value: false } as any)
+const isDark = computed(() => darkMode.value)
 
 interface DiffLine {
   num: number
@@ -64,7 +67,7 @@ const truncated = computed(() => {
 
 <style scoped>
 .diff-viewer {
-  background: #1e1e1e;
+  background: v-bind("isDark ? '#0D1117' : '#F5F5F5'");
   border-radius: 4px;
   overflow-x: auto;
   font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
@@ -85,7 +88,7 @@ const truncated = computed(() => {
   color: #f14c4c;
 }
 .diff-line.context {
-  color: #cccccc;
+  color: v-bind("isDark ? '#8B949E' : '#555'");
 }
 .line-num {
   display: inline-block;

@@ -29,7 +29,7 @@
                 @click="handleStartScan"
               >
                 <template #icon><n-icon><PlayOutline /></n-icon></template>
-                开始扫描 ({{ scanner.filteredScanProjects.length }})
+                开始扫描 ({{ selectedCount > 0 ? selectedCount : scanner.filteredScanProjects.length }})
               </n-button>
               <n-button
                 v-else
@@ -81,14 +81,16 @@
                 clearable
               />
             </n-form-item>
-            <n-form-item label="单项目">
+            <n-form-item label="指定项目">
               <n-select
-                v-model:value="selectedProjectId"
+                v-model:value="selectedProjectIds"
                 :options="scanner.projectOptions"
-                placeholder="选择单个项目"
+                placeholder="留空扫描全部，或选择指定项目"
                 size="small"
                 clearable
                 filterable
+                multiple
+                :max-tag-count="3"
                 style="width: 100%"
               />
             </n-form-item>
@@ -97,11 +99,11 @@
                 size="small"
                 type="primary"
                 ghost
-                :disabled="!selectedProjectId || scanner.isScanning"
-                @click="handleSingleScan"
+                :disabled="selectedCount === 0 || scanner.isScanning"
+                @click="handleSelectedScan"
               >
                 <template #icon><n-icon><SearchOutline /></n-icon></template>
-                扫描选中项目
+                扫描选中项目 ({{ selectedCount }})
               </n-button>
             </n-form-item>
           </n-form>
@@ -262,7 +264,9 @@ import { useScannerStore } from '../stores/scanner'
 
 const router = useRouter()
 const scanner = useScannerStore()
-const selectedProjectId = ref<number | null>(null)
+const selectedProjectIds = ref<number[]>([])
+
+const selectedCount = computed(() => selectedProjectIds.value.length)
 
 const statusType = (s: string): 'default' | 'info' | 'success' | 'warning' | 'error' => {
   const map: Record<string, 'default' | 'info' | 'success' | 'warning' | 'error'> = {
@@ -277,11 +281,11 @@ const statusLabel = (s: string) => {
 }
 
 const statCards = computed(() => [
-  { label: '可用项目', value: scanner.enabledProjects.length, color: '#1976d2' },
-  { label: '待扫描', value: scanner.filteredScanProjects.length, color: '#388e3c' },
-  { label: '扫描模式', value: scanner.scanMode === 'full' ? '全量' : '快速', color: '#f57c00' },
-  { label: '并发数', value: scanner.concurrency, color: '#5c6bc0' },
-  { label: '发现泄露', value: scanner.totalFindings, color: scanner.totalFindings > 0 ? '#d32f2f' : '#78909c' },
+  { label: '可用项目', value: scanner.enabledProjects.length, color: '#2080F0' },
+  { label: '待扫描', value: scanner.filteredScanProjects.length, color: '#10B981' },
+  { label: '扫描模式', value: scanner.scanMode === 'full' ? '全量' : '快速', color: '#FF6B35' },
+  { label: '并发数', value: scanner.concurrency, color: '#7C3AED' },
+  { label: '发现泄露', value: scanner.totalFindings, color: scanner.totalFindings > 0 ? '#FF007A' : '#78909c' },
 ])
 
 const progressStats = computed(() => [
@@ -330,7 +334,10 @@ const batchColumns: DataTableColumns<any> = [
 ]
 
 async function handleStartScan() {
-  const count = scanner.filteredScanProjects.length
+  const projects = selectedCount.value > 0
+    ? scanner.enabledProjects.filter(p => selectedProjectIds.value.includes(p.id))
+    : scanner.filteredScanProjects
+  const count = projects.length
   if (count === 0) {
     window.$message?.warning('没有可扫描的项目')
     return
@@ -338,17 +345,21 @@ async function handleStartScan() {
   const modeLabel = scanner.scanMode === 'full' ? '全量扫描' : '快速扫描'
   if (!window.confirm(`确认启动${modeLabel}？\n\n将扫描 ${count} 个项目，并发数: ${scanner.concurrency}`)) return
   try {
-    await scanner.startScan()
+    if (selectedCount.value > 0) {
+      await scanner.startScanForProjects(selectedProjectIds.value)
+    } else {
+      await scanner.startScan()
+    }
   } catch (e: any) {
     window.$message?.error(e.message || '启动扫描失败')
   }
 }
 
-async function handleSingleScan() {
-  if (!selectedProjectId.value) return
+async function handleSelectedScan() {
+  if (selectedProjectIds.value.length === 0) return
   try {
-    await scanner.startSingleProject(selectedProjectId.value)
-    selectedProjectId.value = null
+    await scanner.startScanForProjects(selectedProjectIds.value)
+    selectedProjectIds.value = []
   } catch (e: any) {
     window.$message?.error(e.message || '启动扫描失败')
   }

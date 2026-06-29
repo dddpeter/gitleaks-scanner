@@ -97,11 +97,11 @@ const stats = ref<DashboardStats>({
 
 const statCards = computed(() => [
   { label: '有效泄露', value: stats.value.valid_leaks, color: '#d32f2f' },
-  { label: '项目数', value: stats.value.total_projects, color: '#1976d2' },
-  { label: '扫描批次', value: stats.value.total_batches, color: '#388e3c' },
-  { label: '高危', value: stats.value.high_count, color: '#f57c00' },
+  { label: '项目数', value: stats.value.total_projects, color: '#2080F0' },
+  { label: '扫描批次', value: stats.value.total_batches, color: '#10B981' },
+  { label: '高危', value: stats.value.high_count, color: '#FF6B35' },
   { label: '误报', value: stats.value.fp_count, color: '#78909c' },
-  { label: '干净项目', value: stats.value.clean_projects, color: '#2e7d32' },
+  { label: '干净项目', value: stats.value.clean_projects, color: '#10B981' },
 ])
 
 // Trend line chart — leak count per batch over time

@@ -12,9 +12,12 @@
 </template>
 
 <script setup lang="ts">
-import { h } from 'vue'
+import { h, inject, computed, type Ref } from 'vue'
 import { NDataTable, NTag, NSwitch, NButton, NSpace, NPopconfirm } from 'naive-ui'
 import type { PaginationProps } from 'naive-ui'
+
+const darkMode = inject<Ref<boolean>>('darkMode', { value: false } as any)
+const linkColor = computed(() => darkMode.value ? '#00D4FF' : '#4098fc')
 
 export interface Project {
   id: number
@@ -69,7 +72,7 @@ const columns = [
       href: row.git_url,
       target: '_blank',
       rel: 'noopener noreferrer',
-      style: 'color: #4098fc; text-decoration: none',
+      style: `color: ${linkColor.value}; text-decoration: none`,
     }, row.git_url),
   },
   {

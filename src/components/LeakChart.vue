@@ -44,14 +44,30 @@ const darkMode = inject<Ref<boolean>>('darkMode', { value: false } as any)
 const isDark = computed(() => darkMode.value)
 
 const textColor = computed(() => isDark.value ? 'rgba(255,255,255,0.82)' : '#333')
-const subTextColor = computed(() => isDark.value ? 'rgba(255,255,255,0.6)' : '#666')
-const borderColor = computed(() => isDark.value ? 'rgba(255,255,255,0.12)' : '#fff')
+const subTextColor = computed(() => isDark.value ? 'rgba(255,255,255,0.55)' : '#666')
+const borderColor = computed(() => isDark.value ? 'rgba(255,255,255,0.08)' : '#fff')
+const chartPrimary = computed(() => isDark.value ? '#00D4FF' : '#5c6bc0')
+const chartGradient = computed(() => isDark.value
+  ? [{ offset: 0, color: '#00D4FF' }, { offset: 1, color: '#A855F7' }]
+  : [{ offset: 0, color: '#5c6bc0' }, { offset: 1, color: '#7c3aed' }]
+)
 
 const severityColors: Record<string, string> = {
   HIGH: '#d32f2f',
   MEDIUM: '#f57c00',
   LOW: '#fbc02d',
   INFO: '#1976d2',
+}
+
+const darkSeverityColors: Record<string, string> = {
+  HIGH: '#FF4757',
+  MEDIUM: '#FFA502',
+  LOW: '#ECCC68',
+  INFO: '#00D4FF',
+}
+
+function getSeverityColor(name: string) {
+  return isDark.value ? (darkSeverityColors[name] || severityColors[name] || '#A855F7') : (severityColors[name] || '#5c6bc0')
 }
 
 const chartOption = computed(() => {
@@ -79,7 +95,7 @@ const chartOption = computed(() => {
           data: props.data.map(d => ({
             value: d.value,
             name: d.name,
-            itemStyle: d.itemStyle || { color: severityColors[d.name] || '#5c6bc0' },
+            itemStyle: d.itemStyle || { color: getSeverityColor(d.name) },
           })),
         }],
       }
@@ -97,7 +113,7 @@ const chartOption = computed(() => {
         series: [{
           type: 'bar',
           data: props.data.map(d => d.value).reverse(),
-          itemStyle: { color: '#5c6bc0', borderRadius: [0, 4, 4, 0] },
+          itemStyle: { color: chartPrimary.value, borderRadius: [0, 4, 4, 0] },
           barMaxWidth: 30,
         }],
       }
@@ -112,9 +128,9 @@ const chartOption = computed(() => {
           type: 'line',
           data: props.data.map(d => d.value),
           smooth: true,
-          areaStyle: { opacity: 0.15, color: '#5c6bc0' },
-          lineStyle: { color: '#5c6bc0', width: 2 },
-          itemStyle: { color: '#5c6bc0' },
+          areaStyle: { opacity: isDark.value ? 0.2 : 0.15, color: chartGradient.value },
+          lineStyle: { color: chartPrimary.value, width: 2 },
+          itemStyle: { color: chartPrimary.value },
         }],
       }
 
@@ -131,12 +147,13 @@ const chartOption = computed(() => {
           orient: 'horizontal',
           left: 'center',
           bottom: 0,
-          inRange: { color: ['#e8f5e9', '#ffcdd2'] },
+          textStyle: { color: textColor.value },
+          inRange: { color: isDark.value ? ['#0D1117', '#FF007A'] : ['#e8f5e9', '#ffcdd2'] },
         },
         series: [{
           type: 'heatmap',
           data: props.data.map((d, idx) => [idx, 0, d.value]),
-          label: { show: true, fontSize: 10 },
+          label: { show: true, fontSize: 10, color: textColor.value },
           emphasis: { itemStyle: { shadowBlur: 10, shadowColor: 'rgba(0, 0, 0, 0.5)' } },
         }],
       }

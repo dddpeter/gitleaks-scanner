@@ -100,7 +100,7 @@
           <n-text code>{{ selectedFinding.commit_sha }}</n-text>
         </n-descriptions-item>
         <n-descriptions-item v-if="selectedFinding.git_url" label="Git URL" :span="2">
-          <a :href="selectedFinding.git_url" target="_blank" rel="noopener noreferrer" style="color: #4098fc">{{ selectedFinding.git_url }}</a>
+          <a :href="selectedFinding.git_url" target="_blank" rel="noopener noreferrer" :style="{ color: linkColor }">{{ selectedFinding.git_url }}</a>
         </n-descriptions-item>
         <n-descriptions-item v-if="selectedFinding.commit_msg" label="提交信息" :span="2">
           <n-text>{{ selectedFinding.commit_msg }}</n-text>
@@ -122,7 +122,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, h } from 'vue'
+import { ref, computed, onMounted, h, inject, type Ref } from 'vue'
 import {
   NCard, NSpace, NSelect, NInput, NDataTable, NModal,
   NDescriptions, NDescriptionsItem, NTag, NButton, NText, NIcon,
@@ -131,6 +131,9 @@ import { useFindingsStore, type Finding } from '../stores/findings'
 import SeverityBadge from '../components/SeverityBadge.vue'
 import DiffViewer from '../components/DiffViewer.vue'
 import { RefreshOutline, LinkOutline } from '@vicons/ionicons5'
+
+const darkMode = inject<Ref<boolean>>('darkMode', { value: false } as any)
+const linkColor = computed(() => darkMode.value ? '#00D4FF' : '#4098fc')
 
 const store = useFindingsStore()
 const showDetail = ref(false)
@@ -168,7 +171,7 @@ const columns = [
   { title: '文件', key: 'file_path', width: 280, ellipsis: { tooltip: true } },
   { title: '行号', key: 'start_line', width: 70, align: 'right' as const },
   { title: '项目', key: 'project_name', width: 160, ellipsis: { tooltip: true }, sorter: 'default' as const },
-  { title: 'Git URL', key: 'git_url', width: 120, ellipsis: { tooltip: true }, render: (row: Finding) => row.git_url ? h('a', { href: row.git_url, target: '_blank', rel: 'noopener noreferrer', style: 'color: #4098fc; text-decoration: none' }, [h(NIcon, { size: 14, style: 'vertical-align: middle' }, () => h(LinkOutline)), ' 打开']) : h(NText, { depth: 3 }, () => '-') },
+  { title: 'Git URL', key: 'git_url', width: 120, ellipsis: { tooltip: true }, render: (row: Finding) => row.git_url ? h('a', { href: row.git_url, target: '_blank', rel: 'noopener noreferrer', style: `color: ${linkColor.value}; text-decoration: none` }, [h(NIcon, { size: 14, style: 'vertical-align: middle' }, () => h(LinkOutline)), ' 打开']) : h(NText, { depth: 3 }, () => '-') },
   { title: 'Secret', key: 'secret', width: 160, ellipsis: { tooltip: true }, render: (row: Finding) => maskSecret(row.secret) },
   { title: '作者', key: 'author', width: 120, ellipsis: { tooltip: true } },
   { title: '日期', key: 'commit_date', width: 110 },

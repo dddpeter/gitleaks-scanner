@@ -118,6 +118,33 @@ export const useScannerStore = defineStore('scanner', () => {
     }
   }
 
+  async function startScanForProjects(projectIds: number[]) {
+    if (projectIds.length === 0) return
+    const projects = allProjects.value.filter(p => projectIds.includes(p.id))
+    if (projects.length === 0) return
+
+    isScanning.value = true
+    tasks.value = []
+    logs.value = []
+
+    const name = batchName.value || `指定扫描 ${projects.length} 个项目 ${new Date().toLocaleString('zh-CN', { hour12: false })}`
+    try {
+      const projectKeys = projects.map(p => p.sv_name).join(',')
+      const result = await invoke<{ batch_id: number; task_count: number }>('start_scan', {
+        mode: scanMode.value,
+        projectKey: projectKeys,
+        concurrency: concurrency.value,
+        batchName: name,
+      })
+      currentBatchId.value = result.batch_id
+      addLog(`指定扫描 #${result.batch_id}: ${projects.length} 个项目`)
+    } catch (e: any) {
+      isScanning.value = false
+      addLog(`❌ 启动失败: ${e}`)
+      throw new Error(e)
+    }
+  }
+
   async function cancelScan() {
     await invoke('cancel_scan')
     isScanning.value = false
