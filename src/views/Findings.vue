@@ -71,7 +71,7 @@
         virtual-scroll
         :row-props="rowProps"
         :pagination="{ pageSize: 50 }"
-        @update:checked-row-keys="(keys: any[]) => store.selectedRowKeys = keys"
+        @update:checked-row-keys="(keys: any[]) => store.selectedRowKeys = keys as any"
       />
     </n-card>
 
@@ -123,6 +123,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, h, inject, type Ref } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   NCard, NSpace, NSelect, NInput, NDataTable, NModal,
   NDescriptions, NDescriptionsItem, NTag, NButton, NText, NIcon,
@@ -133,9 +134,16 @@ import DiffViewer from '../components/DiffViewer.vue'
 import { RefreshOutline, LinkOutline } from '@vicons/ionicons5'
 
 const darkMode = inject<Ref<boolean>>('darkMode', { value: false } as any)
-const linkColor = computed(() => darkMode.value ? '#00D4FF' : '#4098fc')
+const linkColor = computed(() => darkMode.value ? '#58A6FF' : '#4098fc')
+
+function fmtDate(s: string) {
+  if (!s) return '-'
+  const d = new Date(s)
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`
+}
 
 const store = useFindingsStore()
+const route = useRoute()
 const showDetail = ref(false)
 const selectedFinding = ref<Finding | null>(null)
 
@@ -174,7 +182,8 @@ const columns = [
   { title: 'Git URL', key: 'git_url', width: 120, ellipsis: { tooltip: true }, render: (row: Finding) => row.git_url ? h('a', { href: row.git_url, target: '_blank', rel: 'noopener noreferrer', style: `color: ${linkColor.value}; text-decoration: none` }, [h(NIcon, { size: 14, style: 'vertical-align: middle' }, () => h(LinkOutline)), ' 打开']) : h(NText, { depth: 3 }, () => '-') },
   { title: 'Secret', key: 'secret', width: 160, ellipsis: { tooltip: true }, render: (row: Finding) => maskSecret(row.secret) },
   { title: '作者', key: 'author', width: 120, ellipsis: { tooltip: true } },
-  { title: '日期', key: 'commit_date', width: 110 },
+  { title: '团队', key: 'team_name', width: 150, ellipsis: { tooltip: true }, render: (row: any) => h(NTag, { size: 'small', bordered: false, type: row.team_name ? 'info' : 'default' }, { default: () => row.team_name || '-' }) },
+  { title: '日期', key: 'commit_date', width: 170, render: (row: Finding) => fmtDate(row.commit_date) },
   { title: 'Commit', key: 'commit_sha', width: 100, ellipsis: { tooltip: true }, render: (row: Finding) => h(NTag, { size: 'small', bordered: false }, () => row.commit_sha?.slice(0, 8) || '') },
 ]
 
@@ -212,6 +221,7 @@ async function handleMarkStatus(id: number, status: string) {
 }
 
 onMounted(() => {
-  store.loadFindings()
+  const batchId = route.query.batch ? Number(route.query.batch) : undefined
+  store.loadFindings(batchId)
 })
 </script>

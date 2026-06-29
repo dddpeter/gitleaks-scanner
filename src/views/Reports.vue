@@ -26,18 +26,82 @@
       </n-space>
     </n-card>
 
-    <n-card v-if="reportContent" title="报告预览" size="small">
-      <div v-if="reportFormat === 'html'" v-html="reportContent" style="max-height: 600px; overflow: auto" />
-      <n-input v-else :value="reportContent" type="textarea" :autosize="{ minRows: 10, maxRows: 40 }" readonly />
+    <!-- HTML 报告：全屏弹窗预览，纯白背景渲染，不受 Naive UI 卡片样式干扰 -->
+    <n-modal
+      v-model:show="previewVisible"
+      preset="card"
+      :title="`报告预览 - 批次 #${selectedBatch}`"
+      style="width: 95vw; max-width: 1600px; top: 24px"
+      :bordered="false"
+      :segmented="false"
+      size="huge"
+      :mask-closable="true"
+      :style-body="{ padding: 0, background: '#f0f2f5' }"
+    >
+      <template #header-extra>
+        <n-space :size="8">
+          <n-button size="small" type="primary" @click="handlePrintPdf">
+            <template #icon><n-icon><PrintOutline /></n-icon></template>
+            导出 PDF
+          </n-button>
+          <n-button size="small" @click="handleSave" :loading="saving">
+            <template #icon><n-icon><DownloadOutline /></n-icon></template>
+            保存 HTML
+          </n-button>
+        </n-space>
+      </template>
+      <div class="report-stage">
+        <div v-if="reportFormat === 'html'" class="report-host" v-html="reportContent" />
+        <n-input
+          v-else
+          :value="reportContent"
+          type="textarea"
+          :autosize="{ minRows: 10, maxRows: 40 }"
+          readonly
+        />
+      </div>
+    </n-modal>
+
+    <!-- 报告已生成但未打开预览时的内嵌预览（仅小尺寸提示用，主入口是上面 modal） -->
+    <n-card
+      v-if="reportContent && !previewVisible && reportFormat === 'csv'"
+      title="报告生成结果"
+      size="small"
+    >
+      <n-input :value="reportContent" type="textarea" :autosize="{ minRows: 4, maxRows: 10 }" readonly />
     </n-card>
+
+    <n-empty
+      v-if="reportContent && !previewVisible && reportFormat === 'html'"
+      description="HTML 报告已生成，点击上方『导出 PDF』或『保存 HTML』按钮，或重新点击『生成报告』重新预览"
+      style="margin-top: 24px"
+    >
+      <template #extra>
+        <n-button type="primary" @click="previewVisible = true">打开报告预览</n-button>
+      </template>
+    </n-empty>
   </n-space>
 </template>
+
+<style scoped>
+.report-stage {
+  /* 给报告一个独立画布，不被 Naive UI 主题污染 */
+  background: #f0f2f5;
+  padding: 0;
+  max-height: calc(100vh - 220px);
+  overflow: auto;
+}
+.report-host {
+  /* 强制从应用主题里独立出来 */
+  background: #f0f2f5;
+}
+</style>
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import {
   NSpace, NCard, NSelect, NRadioGroup, NRadioButton,
-  NButton, NInput, NIcon,
+  NButton, NInput, NIcon, NModal, NEmpty,
 } from 'naive-ui'
 import { invoke } from '@tauri-apps/api/core'
 import { save } from '@tauri-apps/plugin-dialog'
@@ -50,16 +114,23 @@ interface BatchRow {
   created_at: string | null
 }
 
+function fmtDate(s: string | null) {
+  if (!s) return '-'
+  const d = new Date(s)
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`
+}
+
 const selectedBatch = ref<number | null>(null)
 const reportFormat = ref<'html' | 'csv'>('html')
 const reportContent = ref('')
 const generating = ref(false)
 const saving = ref(false)
 const batches = ref<BatchRow[]>([])
+const previewVisible = ref(false)
 
 const batchOptions = computed(() =>
   batches.value.map(b => ({
-    label: `#${b.id} ${b.batch_name} (${b.created_at ?? ''})`,
+    label: `#${b.id} ${b.batch_name} (${fmtDate(b.created_at)})`,
     value: b.id,
   }))
 )
@@ -86,6 +157,8 @@ async function handleGenerate() {
     } else {
       reportContent.value = result
       window.$message?.success('HTML 报告已生成')
+      // HTML 报告：自动打开预览
+      previewVisible.value = true
     }
   } catch (e: any) {
     window.$message?.error(e.message || '生成报告失败')

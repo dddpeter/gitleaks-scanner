@@ -89,18 +89,23 @@ export const useFindingsStore = defineStore('findings', () => {
     return names.map(n => ({ label: n, value: n }))
   })
 
-  const batchOptions = computed(() => {
-    const map = new Map<number, string>()
-    for (const f of findings.value) {
-      if (f.batch_id && !map.has(f.batch_id)) {
-        map.set(f.batch_id, `批次 #${f.batch_id}`)
-      }
-    }
-    return [...map.entries()].sort((a, b) => b[0] - a[0]).map(([id, label]) => ({ label, value: id }))
-  })
+  const batchOptions = computed(() => allBatches.value.map(b => ({
+    label: `${b.batch_name} (${b.status})`,
+    value: b.id,
+  })))
+
+  const allBatches = ref<Array<{ id: number; batch_name: string; status: string }>>([])
+
+  async function loadBatches() {
+    try {
+      allBatches.value = await invoke('get_scan_batches')
+    } catch { /* ignore */ }
+  }
 
   async function loadFindings(batchId?: number) {
     loading.value = true
+    if (batchId) filterBatchId.value = batchId
+    await loadBatches()
     try {
       const data = await invoke<{ data: Finding[]; total: number }>('get_findings', {
         page: 1,
@@ -151,6 +156,6 @@ export const useFindingsStore = defineStore('findings', () => {
     findings, loading, selectedRowKeys,
     filterSeverity, filterStatus, filterProject, filterBatchId, filterKeyword,
     totalCount, filteredFindings, severityCounts, projectOptions, batchOptions,
-    loadFindings, batchMarkFalsePositive, updateFindingStatus,
+    loadFindings, loadBatches, batchMarkFalsePositive, updateFindingStatus,
   }
 })

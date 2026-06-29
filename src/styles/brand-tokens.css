@@ -1,0 +1,36 @@
+/* =================================================================
+ * 品牌色 Token —— maintainer钦定（2026-06-29 17:06）
+ * Atomic Tangerine + Peach Glow + Beige + Steel Azure + Baltic Blue
+ *
+ * 在 .vue / .ts 里这样用：
+ *   import { brand } from '@/styles/brand-tokens.css'   (Vite 支持 ?inline)
+ * 或直接在 <style> 里：  color: var(--atomic-tangerine);
+ * ================================================================= */
+
+:root {
+  /* 暖色系 */
+  --atomic-tangerine: #ff6b35ff;  /* 主打橙，高警示 */
+  --peach-glow:       #f7c59fff;  /* 柔橙，辅助 */
+  --beige:            #efefd0ff;  /* 米色，背景/底色 */
+
+  /* 冷色系 */
+  --steel-azure:      #004e89ff;  /* 深钢蓝，主色/标题 */
+  --baltic-blue:      #1a659eff;  /* 波罗的海蓝，副主色 */
+
+  /* 派生：半透叠加 */
+  --tangerine-soft:   rgba(255, 107, 53, 0.18);
+  --peach-soft:       rgba(247, 197, 159, 0.22);
+  --azure-soft:       rgba(0, 78, 137, 0.18);
+  --baltic-soft:      rgba(26, 101, 158, 0.18);
+
+  /* 派生：渐变 */
+  --gradient-warm:    linear-gradient(135deg, #ff6b35 0%, #f7c59f 100%);
+  --gradient-cool:    linear-gradient(135deg, #004e89 0%, #1a659e 100%);
+  --gradient-full:    linear-gradient(135deg, #ff6b35 0%, #f7c59f 50%, #1a659e 100%);
+}
+
+/* 暗色模式：底色用深蓝，文字用米色 */
+.is-dark {
+  --beige:            #0d1117;   /* 暗色底用近黑 */
+  --peach-glow:       #1a659e;   /* 暗色辅助用 baltic-blue 替代 */
+}

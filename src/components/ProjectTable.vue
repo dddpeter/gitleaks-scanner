@@ -17,7 +17,7 @@ import { NDataTable, NTag, NSwitch, NButton, NSpace, NPopconfirm } from 'naive-u
 import type { PaginationProps } from 'naive-ui'
 
 const darkMode = inject<Ref<boolean>>('darkMode', { value: false } as any)
-const linkColor = computed(() => darkMode.value ? '#00D4FF' : '#4098fc')
+const linkColor = computed(() => darkMode.value ? '#58A6FF' : '#4098fc')
 
 export interface Project {
   id: number

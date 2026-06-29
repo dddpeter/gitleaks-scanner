@@ -3,6 +3,7 @@ mod db;
 mod scanner;
 
 use db::Database;
+use rusqlite::params;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -78,21 +79,73 @@ async fn start_scan(
     let fp_rules = state.db.get_fp_rules()?;
 
     if let Some(ref pk) = project_key {
-        let target: Vec<&Value> = enabled_projects.iter().filter(|p| {
-            p["git_url"].as_str().unwrap_or("").contains(pk)
-                || p["sv_name"].as_str().unwrap_or("") == pk
-        }).collect();
-        if let Some(p) = target.first() {
+        let keys: Vec<&str> = pk.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        let target: Vec<Value> = enabled_projects.iter().filter(|p| {
+            let sv = p["sv_name"].as_str().unwrap_or("");
+            let url = p["git_url"].as_str().unwrap_or("");
+            keys.iter().any(|k| sv == *k || url.contains(k))
+        }).cloned().collect();
+
+        if target.is_empty() {
+            state.db.finish_batch(batch_id, "done")?;
+            return Err(format!("No projects matched key: {}", pk));
+        }
+
+        let task_count = target.len() as i64;
+        let max_concurrent = concurrency.unwrap_or(4).max(1).min(16) as usize;
+        let mut handles = Vec::new();
+        let scan_mode = mode.clone();
+
+        for p in target {
             let task_id = state.db.create_task(
                 batch_id, p["id"].as_i64().unwrap_or(0),
-                p["git_url"].as_str().unwrap_or(""), &mode,
+                p["git_url"].as_str().unwrap_or(""), &scan_mode,
             )?;
+
+            let _ = app.emit("scan-progress", json!({
+                "task_id": task_id,
+                "project": p["sv_name"],
+                "status": "pending",
+                "message": "queued",
+                "count": 0,
+            }));
+
             state.db.start_task(task_id)?;
-            run_single_scan(app.clone(), state.db.clone(), state.scan_cancel.clone(), batch_id, task_id, (*p).clone(), &mode, &fp_rules).await?;
+
+            let app_clone = app.clone();
+            let db_clone = state.db.clone();
+            let cancel_clone = state.scan_cancel.clone();
+            let mode_owned = scan_mode.clone();
+            let fp_rules_clone = fp_rules.clone();
+
+            handles.push(tokio::spawn(async move {
+                if cancel_clone.load(Ordering::Relaxed) {
+                    let _ = db_clone.update_task(task_id, "cancelled", 0, 0, "");
+                    return;
+                }
+                let _ = app_clone.emit("scan-progress", json!({
+                    "task_id": task_id,
+                    "project": p["sv_name"],
+                    "status": "running",
+                    "message": "waiting for slot",
+                    "count": 0,
+                }));
+                if let Err(e) = run_single_scan(app_clone, db_clone, cancel_clone, batch_id, task_id, p, &mode_owned, &fp_rules_clone).await {
+                    log::error!("Scan task error: {:?}", e);
+                }
+            }));
+
+            while handles.len() >= max_concurrent {
+                if handles.len() > 0 { let h = handles.remove(0); let _ = h.await; }
+            }
         }
-        state.db.finish_batch(batch_id, "done")?;
-        let _ = app.emit("scan-done", json!({ "batch_id": batch_id, "status": "done" }));
-        return Ok(json!({ "batch_id": batch_id, "task_count": 1 }));
+
+        for h in handles { let _ = h.await; }
+
+        let batch_status = if state.scan_cancel.load(Ordering::Relaxed) { "cancelled" } else { "done" };
+        state.db.finish_batch(batch_id, batch_status)?;
+        let _ = app.emit("scan-done", json!({ "batch_id": batch_id, "status": batch_status }));
+        return Ok(json!({ "batch_id": batch_id, "task_count": task_count }));
     }
 
     let task_count = enabled_projects.len() as i64;
@@ -148,6 +201,82 @@ async fn start_scan(
 async fn cancel_scan(state: tauri::State<'_, AppState>) -> Result<(), String> {
     state.scan_cancel.store(true, Ordering::Relaxed);
     Ok(())
+}
+
+#[tauri::command]
+fn get_batch_tasks(state: tauri::State<'_, AppState>, batch_id: i64) -> Result<Value, String> {
+    state.db.get_batch_tasks(batch_id).map(|v| json!(v))
+}
+
+#[tauri::command]
+async fn retry_scan_batch(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    batch_id: i64,
+    concurrency: Option<i64>,
+) -> Result<Value, String> {
+    let tasks = state.db.get_batch_tasks(batch_id)?;
+    let retry_tasks: Vec<Value> = tasks.into_iter().filter(|t| {
+        let s = t["status"].as_str().unwrap_or("");
+        s == "failed" || s == "pending" || s == "cancelled"
+    }).collect();
+
+    if retry_tasks.is_empty() {
+        return Err("No failed/pending tasks to retry".to_string());
+    }
+
+    let retry_count = retry_tasks.len() as i64;
+    let max_concurrent = concurrency.unwrap_or(4).max(1).min(16) as usize;
+
+    let original_batch: Value = {
+        let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare("SELECT batch_name, scan_mode FROM scan_batches WHERE id=?1").map_err(|e| e.to_string())?;
+        let rows: Vec<(String, String)> = stmt.query_map(params![batch_id], |row| Ok((row.get(0)?, row.get(1)?))).map_err(|e| e.to_string())?.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+        match rows.first() {
+            Some((name, mode)) => json!({"name": name, "mode": mode}),
+            None => return Err("Batch not found".to_string()),
+        }
+    };
+
+    let retry_name = format!("重试: {}", original_batch["name"].as_str().unwrap_or("unknown"));
+    let mode = original_batch["mode"].as_str().unwrap_or("no-git");
+    let new_batch_id = state.db.create_batch(&retry_name, mode)?;
+
+    let fp_rules = state.db.get_fp_rules()?;
+    let mut handles = Vec::new();
+    let mut spawned = 0i64;
+
+    for task in retry_tasks {
+        let project_id = task["project_id"].as_i64().unwrap_or(0);
+        let git_url = task["git_url"].as_str().unwrap_or("").to_string();
+
+        let task_id = state.db.create_task(new_batch_id, project_id, &git_url, mode)?;
+
+        let app_clone = app.clone();
+        let db_clone = state.db.clone();
+        let cancel_clone = state.scan_cancel.clone();
+        let mode_owned = mode.to_string();
+        let fp_rules_clone = fp_rules.clone();
+
+        let project_val = json!({"id": project_id, "git_url": git_url, "sv_name": task["project_id"].as_i64().unwrap_or(0)});
+
+        handles.push(tokio::spawn(async move {
+            if let Err(e) = run_single_scan(app_clone, db_clone, cancel_clone, new_batch_id, task_id, project_val, &mode_owned, &fp_rules_clone).await {
+                log::error!("Retry task error: {:?}", e);
+            }
+        }));
+
+        spawned += 1;
+        if spawned as usize >= max_concurrent {
+            if let Some(h) = handles.pop() { let _ = h.await; }
+        }
+    }
+
+    for h in handles { let _ = h.await; }
+
+    state.db.finish_batch(new_batch_id, "done")?;
+    let _ = app.emit("scan-done", json!({ "batch_id": new_batch_id, "status": "done" }));
+    Ok(json!({ "batch_id": new_batch_id, "task_count": retry_count }))
 }
 
 async fn run_single_scan(
@@ -539,6 +668,24 @@ async fn delete_env_var(state: tauri::State<'_, AppState>, key: String) -> Resul
     config::delete_env_var(&cfg.env_path, &key)
 }
 
+// ========== Team Members ==========
+
+#[tauri::command]
+async fn get_all_teams(state: tauri::State<'_, AppState>) -> Result<Value, String> {
+    state.db.get_all_teams()
+}
+
+#[tauri::command]
+async fn get_team_by_author(state: tauri::State<'_, AppState>, author: String) -> Result<Value, String> {
+    let team = state.db.get_team_by_author(&author);
+    Ok(json!({ "team": team }))
+}
+
+#[tauri::command]
+async fn cleanup_no_author(state: tauri::State<'_, AppState>) -> Result<Value, String> {
+    state.db.cleanup_no_author()
+}
+
 // ========== Reports ==========
 
 #[tauri::command]
@@ -575,31 +722,352 @@ async fn generate_report(
         let _stats = state.db.get_dashboard_stats()?;
         let findings_result = state.db.get_findings(1, 100000, None, None, None, None, None, Some(batch_id))?;
         let findings = findings_result["data"].as_array().cloned().unwrap_or_default();
+
+        // Batch info
+        let batches = state.db.get_scan_batches()?;
+        let batch = batches.iter().find(|b| b["id"].as_i64() == Some(batch_id));
+        let batch_name = batch.and_then(|b| b["batch_name"].as_str()).unwrap_or("Unknown");
+        let scan_mode = batch.and_then(|b| b["scan_mode"].as_str()).unwrap_or("-");
+        let started_at = batch.and_then(|b| b["started_at"].as_str()).unwrap_or("-");
+        let finished_at = batch.and_then(|b| b["finished_at"].as_str()).unwrap_or("-");
+
+        // Severity counts
+        let mut high_count = 0i64;
+        let mut medium_count = 0i64;
+        let mut low_count = 0i64;
+        let mut info_count = 0i64;
+        let mut fp_count = 0i64;
+        let mut confirmed_count = 0i64;
+
+        // Project counts
+        let mut project_counts: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+
+        // Table rows
         let mut rows = String::new();
-        for f in &findings {
-            let sev_color = match f["severity"].as_str().unwrap_or("low") {
-                "high" => "#d32f2f",
-                "medium" => "#ed6c02",
-                "low" => "#666",
-                _ => "#1976d2",
+        for (i, f) in findings.iter().enumerate() {
+            let sev = f["severity"].as_str().unwrap_or("low");
+            match sev {
+                "high" => high_count += 1,
+                "medium" => medium_count += 1,
+                "low" => low_count += 1,
+                _ => info_count += 1,
+            }
+
+            let is_fp = f["is_false_positive"].as_i64() == Some(1);
+            let reviewed = f["reviewed"].as_i64() == Some(1);
+            if is_fp { fp_count += 1; }
+            else if reviewed { confirmed_count += 1; }
+
+            let proj = f["project_name"].as_str().unwrap_or("Unknown");
+            *project_counts.entry(proj.to_string()).or_insert(0) += 1;
+
+            let sev_badge = match sev {
+                "high" => "<span class=\"badge badge-high\">HIGH</span>",
+                "medium" => "<span class=\"badge badge-medium\">MEDIUM</span>",
+                "low" => "<span class=\"badge badge-low\">LOW</span>",
+                _ => "<span class=\"badge badge-info\">INFO</span>",
             };
-            let status = if f["is_false_positive"].as_i64() == Some(1) { "误报" } else if f["reviewed"].as_i64() == Some(1) { "已确认" } else { "待审核" };
+
+            let secret = f["secret"].as_str().unwrap_or("");
+            let masked = if secret.len() > 12 {
+                format!("{}****{}", &secret[..4], &secret[secret.len()-4..])
+            } else {
+                secret.to_string()
+            };
+
+            let status = if is_fp {
+                "<span class=\"badge badge-fp\">误报</span>"
+            } else if reviewed {
+                "<span class=\"badge badge-confirmed\">已确认</span>"
+            } else {
+                "<span class=\"badge badge-pending\">待审核</span>"
+            };
+
+            let row_class = if is_fp { "row-fp" } else if i % 2 == 1 { "row-alt" } else { "" };
+            let author = f["author"].as_str().unwrap_or("-");
+            let commit_date = f["commit_date"].as_str().unwrap_or("-");
+
             rows.push_str(&format!(
-                "<tr><td>{}</td><td>{}</td><td style=\"color:{}\"><b>{}</b></td><td>{}</td><td>{}</td><td style=\"font-family:monospace;color:#d32f2f\">{}</td><td>{}</td><td>{}</td></tr>",
-                f["project_name"].as_str().unwrap_or(""),
+                "<tr class=\"{}\"><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td class=\"center\">{}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                row_class,
+                proj,
                 f["rule_id"].as_str().unwrap_or(""),
-                sev_color,
-                f["severity"].as_str().unwrap_or("").to_uppercase(),
+                sev_badge,
                 f["file_path"].as_str().unwrap_or(""),
                 f["start_line"],
-                &f["secret"].as_str().unwrap_or("")[..std::cmp::min(40, f["secret"].as_str().unwrap_or("").len())],
-                f["author"].as_str().unwrap_or(""),
+                masked,
+                author,
+                commit_date,
                 status,
             ));
         }
-        let html = format!(
-            "<html><head><meta charset='utf-8'><title>Scan Report</title><style>body{{font-family:sans-serif;padding:20px}}table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #ddd;padding:8px;text-align:left;font-size:13px}}th{{background:#1a1a2e;color:white}}tr:nth-child(even){{background:#f9f9f9}}</style></head><body><h1>🛡️ Scan Report (Batch #{})</h1><p>Findings: {}</p><table><tr><th>Project</th><th>Rule</th><th>Severity</th><th>File</th><th>Line</th><th>Secret</th><th>Author</th><th>Status</th></tr>{}</table></body></html>",
-            batch_id, findings.len(), rows
+
+        let total = findings.len() as i64;
+        let valid = total - fp_count;
+
+        // Project breakdown rows
+        let mut project_rows = String::new();
+        let mut projects: Vec<_> = project_counts.into_iter().collect();
+        projects.sort_by(|a, b| b.1.cmp(&a.1));
+        for (i, (name, count)) in projects.iter().enumerate() {
+            let bar_pct = if total > 0 { count * 100 / total } else { 0 };
+            let cls = if i % 2 == 1 { "row-alt" } else { "" };
+            project_rows.push_str(&format!(
+                "<tr class=\"{}\"><td>{}</td><td class=\"center\">{}</td><td><div class=\"bar-track\"><div class=\"bar-fill\" style=\"width:{}%\"></div></div></td></tr>",
+                cls, name, count, bar_pct,
+            ));
+        }
+
+        let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+
+        let html = format!(r##"<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Gitleaks Scanner - 扫描报告 #{batch_id}</title>
+<style>
+  * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+  body {{
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    background: #f0f2f5;
+    color: #1a1a2e;
+    line-height: 1.6;
+    padding: 0;
+  }}
+  .container {{ max-width: 1200px; margin: 0 auto; padding: 32px 24px; }}
+
+  /* Header */
+  .report-header {{
+    background: linear-gradient(135deg, #1E3A8A 0%, #1E40AF 100%);  /* 藏青→宝蓝品牌色 */
+    color: #fff;
+    padding: 32px 36px;
+    border-radius: 16px;
+    margin-bottom: 24px;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 16px;
+  }}
+  .report-header h1 {{
+    font-size: 24px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }}
+  .report-header h1 .icon {{ font-size: 28px; }}
+  .report-meta {{ font-size: 13px; opacity: 0.75; margin-top: 6px; }}
+  .report-meta span {{ margin-right: 20px; }}
+  .report-time {{ text-align: right; font-size: 12px; opacity: 0.6; }}
+
+  /* Stats Cards */
+  .stats-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 16px;
+    margin-bottom: 24px;
+  }}
+  .stat-card {{
+    background: #fff;
+    border-radius: 12px;
+    padding: 20px;
+    text-align: center;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+  }}
+  .stat-card .stat-value {{ font-size: 32px; font-weight: 800; }}
+  .stat-card .stat-label {{ font-size: 13px; color: #888; margin-top: 4px; }}
+  .stat-high .stat-value {{ color: #DC2626; }}     /* red-600 最高警示 */
+  .stat-medium .stat-value {{ color: #F59E0B; }}   /* amber-500 高警示 */
+  .stat-low .stat-value {{ color: #CA8A04; }}      /* yellow-600 */
+  .stat-info .stat-value {{ color: #475569; }}     /* slate-600 银灰 */
+  .stat-total .stat-value {{ color: #1E3A8A; }}    /* 品牌藏青 */
+  .stat-fp .stat-value {{ color: #78909c; }}
+
+  /* Section */
+  .section {{
+    background: #fff;
+    border-radius: 12px;
+    padding: 24px;
+    margin-bottom: 24px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+  }}
+  .section-title {{
+    font-size: 16px;
+    font-weight: 600;
+    margin-bottom: 16px;
+    padding-bottom: 12px;
+    border-bottom: 2px solid #f0f2f5;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }}
+
+  /* Table */
+  table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+  th {{
+    background: #1E3A8A;  /* 品牌藏青 */
+    color: #fff;
+    padding: 10px 12px;
+    text-align: left;
+    font-weight: 600;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }}
+  th:first-child {{ border-radius: 8px 0 0 0; }}
+  th:last-child {{ border-radius: 0 8px 0 0; }}
+  td {{ padding: 10px 12px; border-bottom: 1px solid #f0f2f5; }}
+  tr.row-alt {{ background: #fafbfc; }}
+  tr.row-fp {{ opacity: 0.5; }}
+  tr:hover {{ background: #e8f0fe; }}
+  .center {{ text-align: center; }}
+  .mono {{ font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace; font-size: 12px; color: #DC2626; word-break: break-all; }}
+
+  /* Badges */
+  .badge {{
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 10px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+  }}
+  .badge-high {{ background: #FEE2E2; color: #B91C1C; }}     /* red-100/red-700 */
+  .badge-medium {{ background: #FEF3C7; color: #B45309; }}  /* amber-100/amber-700 */
+  .badge-low {{ background: #FEF9C3; color: #A16207; }}      /* yellow-100/yellow-700 */
+  .badge-info {{ background: #E2E8F0; color: #475569; }}     /* slate-200/slate-600 银灰 */
+  .badge-fp {{ background: #eceff1; color: #607d8b; }}
+  .badge-confirmed {{ background: #e8f5e9; color: #2e7d32; }}
+  .badge-pending {{ background: #FEF3C7; color: #B45309; }}  /* amber-100/amber-700 */
+
+  /* Bar chart */
+  .bar-track {{
+    background: #f0f2f5;
+    border-radius: 4px;
+    height: 20px;
+    overflow: hidden;
+  }}
+  .bar-fill {{
+    background: linear-gradient(90deg, #5c6bc0, #7c4dff);
+    height: 100%;
+    border-radius: 4px;
+    transition: width 0.3s;
+  }}
+
+  /* Severity bars */
+  .severity-bars {{
+    display: flex;
+    gap: 8px;
+    height: 8px;
+    border-radius: 4px;
+    overflow: hidden;
+    margin: 16px 0;
+  }}
+  .severity-bars .seg {{ height: 100%; }}
+
+  /* Footer */
+  .report-footer {{
+    text-align: center;
+    font-size: 12px;
+    color: #aaa;
+    padding: 16px 0;
+  }}
+
+  @media print {{
+    body {{ background: #fff; }}
+    .container {{ padding: 0; }}
+    .report-header {{ border-radius: 0; }}
+    .section {{ box-shadow: none; border: 1px solid #eee; }}
+  }}
+</style>
+</head>
+<body>
+<div class="container">
+
+  <div class="report-header">
+    <div>
+      <h1><span class="icon">🛡️</span> Gitleaks Scanner</h1>
+      <div class="report-meta">
+        <span>📋 {batch_name}</span>
+        <span>🔍 {scan_mode}</span>
+        <span>⏱ 开始: {started_at}</span>
+        <span>✅ 结束: {finished_at}</span>
+      </div>
+    </div>
+    <div class="report-time">报告生成时间: {now}</div>
+  </div>
+
+  <div class="stats-grid">
+    <div class="stat-card stat-total">
+      <div class="stat-value">{total}</div>
+      <div class="stat-label">总发现</div>
+    </div>
+    <div class="stat-card stat-high">
+      <div class="stat-value">{high_count}</div>
+      <div class="stat-label">高危</div>
+    </div>
+    <div class="stat-card stat-medium">
+      <div class="stat-value">{medium_count}</div>
+      <div class="stat-label">中危</div>
+    </div>
+    <div class="stat-card stat-low">
+      <div class="stat-value">{low_count}</div>
+      <div class="stat-label">低危</div>
+    </div>
+    <div class="stat-card stat-fp">
+      <div class="stat-value">{fp_count}</div>
+      <div class="stat-label">误报</div>
+    </div>
+    <div class="stat-card stat-info">
+      <div class="stat-value">{confirmed_count}</div>
+      <div class="stat-label">已确认</div>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-title">📊 项目分布 (共 {projects_len} 个项目)</div>
+    <table>
+      <thead><tr><th>项目名称</th><th class="center">泄露数量</th><th>占比</th></tr></thead>
+      <tbody>{project_rows}</tbody>
+    </table>
+  </div>
+
+  <div class="section">
+    <div class="section-title">🔍 泄露详情 (共 {valid} 条有效，{fp_count} 条误报)</div>
+    <div style="overflow-x:auto">
+    <table>
+      <thead><tr>
+        <th>项目</th><th>规则</th><th>严重性</th><th>文件</th><th>行号</th><th>Secret</th><th>作者</th><th>日期</th><th>状态</th>
+      </tr></thead>
+      <tbody>{rows}</tbody>
+    </table>
+    </div>
+  </div>
+
+  <div class="report-footer">
+     Generated by Gitleaks Scanner · {now} · INFO: {info_count}
+  </div>
+
+</div>
+</body></html>"##,
+            batch_id = batch_id,
+            batch_name = batch_name,
+            scan_mode = scan_mode,
+            started_at = started_at,
+            finished_at = finished_at,
+            now = now,
+            total = total,
+            high_count = high_count,
+            medium_count = medium_count,
+            low_count = low_count,
+             info_count = info_count,
+            fp_count = fp_count,
+            confirmed_count = confirmed_count,
+            valid = valid,
+            projects_len = projects.len(),
+            project_rows = project_rows,
+            rows = rows,
         );
 
         // Save HTML to report dir
@@ -614,6 +1082,7 @@ async fn generate_report(
 pub fn run() {
     let cfg = config::AppConfig::default();
     let db = Database::new(&cfg.db_path).expect("Failed to open database");
+    db.seed_team_members().expect("Failed to seed team members");
 
     tauri::Builder::default()
         .plugin(tauri_plugin_log::Builder::default().build())
@@ -627,7 +1096,7 @@ pub fn run() {
             // Projects
             get_projects, add_project, import_projects_csv, import_projects_db, toggle_project,
             // Scan
-            start_scan, cancel_scan, get_scan_batches,
+            start_scan, cancel_scan, get_scan_batches, get_batch_tasks, retry_scan_batch,
             // Findings
             get_findings, get_rule_options, batch_mark_fp, batch_mark_confirmed,
             update_finding_status,
@@ -637,6 +1106,8 @@ pub fn run() {
             get_dashboard_stats, get_history_comparison, get_history_drilldown,
             // Settings
             get_settings, save_settings, load_env_file, save_env_var, delete_env_var,
+            // Team Members
+            get_all_teams, get_team_by_author, cleanup_no_author,
             // Reports
             generate_report,
         ])

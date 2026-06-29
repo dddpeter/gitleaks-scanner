@@ -42,6 +42,12 @@ interface BatchRow {
   created_at: string | null
 }
 
+function fmtDate(s: string | null) {
+  if (!s) return '-'
+  const d = new Date(s)
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`
+}
+
 interface ComparisonRow {
   project: string
   count_a: number
@@ -55,7 +61,7 @@ const batchB = ref<number | null>(null)
 const comparison = ref<ComparisonRow[]>([])
 
 const batchOptions = computed(() =>
-  batches.value.map(b => ({ label: `#${b.id} ${b.batch_name} (${b.created_at})`, value: b.id }))
+  batches.value.map(b => ({ label: `#${b.id} ${b.batch_name} (${fmtDate(b.created_at)})`, value: b.id }))
 )
 
 const summary = computed(() => {

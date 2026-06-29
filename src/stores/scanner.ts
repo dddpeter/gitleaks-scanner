@@ -217,6 +217,6 @@ export const useScannerStore = defineStore('scanner', () => {
     logs, selectedProjectId, projectOptions, allProjects,
     pendingTasks, runningTasks, doneTasks, failedTasks, totalFindings, progressPct,
     enabledProjects, filteredScanProjects,
-    startScan, startSingleProject, cancelScan, loadBatches, loadProjects, initEventListeners, addLog,
+    startScan, startScanForProjects, startSingleProject, cancelScan, loadBatches, loadProjects, initEventListeners, addLog,
   }
 })

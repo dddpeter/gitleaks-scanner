@@ -88,13 +88,13 @@ const truncated = computed(() => {
   color: #f14c4c;
 }
 .diff-line.context {
-  color: v-bind("isDark ? '#8B949E' : '#555'");
+  color: v-bind("isDark ? '#B1BAC4' : '#555'");
 }
 .line-num {
   display: inline-block;
   width: 40px;
   text-align: right;
-  color: #858585;
+  color: v-bind("isDark ? '#6B7280' : '#858585'");
   user-select: none;
   margin-right: 12px;
   flex-shrink: 0;

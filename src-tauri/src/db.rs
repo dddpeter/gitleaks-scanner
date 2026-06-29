@@ -89,7 +89,13 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_findings_severity ON findings(severity);
             CREATE INDEX IF NOT EXISTS idx_findings_batch ON findings(batch_id);
             CREATE INDEX IF NOT EXISTS idx_findings_project ON findings(project_id);
-            CREATE INDEX IF NOT EXISTS idx_findings_rule ON findings(rule_id);"
+            CREATE INDEX IF NOT EXISTS idx_findings_rule ON findings(rule_id);
+            CREATE TABLE IF NOT EXISTS team_members (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_name TEXT NOT NULL,
+                nick_name TEXT NOT NULL,
+                dept_name TEXT NOT NULL
+            );"
         ).map_err(|e| e.to_string())?;
 
         // Seed built-in FP rules
@@ -240,6 +246,28 @@ impl Database {
         Ok(())
     }
 
+    pub fn get_batch_tasks(&self, batch_id: i64) -> Result<Vec<Value>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare(
+            "SELECT id, project_id, git_url, scan_mode, status, raw_count, valid_count, error_msg FROM scan_tasks WHERE batch_id=?1"
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(params![batch_id], |row| {
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?,
+                "project_id": row.get::<_, i64>(1)?,
+                "git_url": row.get::<_, String>(2)?,
+                "scan_mode": row.get::<_, String>(3)?,
+                "status": row.get::<_, String>(4)?,
+                "raw_count": row.get::<_, i64>(5)?,
+                "valid_count": row.get::<_, i64>(6)?,
+                "error_msg": row.get::<_, Option<String>>(7)?,
+            }))
+        }).map_err(|e| e.to_string())?
+          .collect::<Result<Vec<_>, _>>()
+          .map_err(|e| e.to_string())?;
+        Ok(rows)
+    }
+
     // ========== Findings ==========
 
     pub fn insert_findings(&self, batch_id: i64, task_id: i64, project_id: i64, findings: &[Value], fp_rules: &[Value]) -> Result<i64, String> {
@@ -317,7 +345,8 @@ impl Database {
     ) -> Result<Value, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut sql = String::from(
-            "SELECT f.*, p.sv_name as project_name, p.git_url as git_url \
+            "SELECT f.*, p.sv_name as project_name, p.git_url as git_url, \
+             (SELECT tm.dept_name FROM team_members tm WHERE tm.user_name=f.author OR tm.nick_name=f.author LIMIT 1) as team_name \
              FROM findings f LEFT JOIN projects p ON f.project_id=p.id WHERE 1=1"
         );
         let mut count_sql = String::from(
@@ -420,6 +449,7 @@ impl Database {
                 "created_at": row.get::<_, String>(18)?,
                 "project_name": row.get::<_, Option<String>>(19)?,
                 "git_url": row.get::<_, Option<String>>(20)?,
+                "team_name": row.get::<_, Option<String>>(21)?,
             }))
         }).map_err(|e| e.to_string())?
           .collect::<Result<Vec<_>, _>>()
@@ -762,6 +792,123 @@ impl Database {
             "resolved": resolved,
             "new": new_leaks,
         }))
+    }
+
+    pub fn seed_team_members(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM team_members", [], |r| r.get(0))
+            .unwrap_or(0);
+        if count > 0 { return Ok(()); }
+
+        let members: &[(&str, &str, &str)] = &[
+            ("ydwf_renxiaonan","Demo Member","Engineering"),("ydwf-renyanwen","Demo Member","Engineering"),
+            ("print01","Demo Member","Engineering"),("houshan","Demo Member","Engineering"),
+            ("houyongqi","Demo Member","Engineering"),("lenghongyang","Demo Member","Engineering"),
+            ("liuwanzhen","Demo Member","Engineering"),("liuzheng","Demo Member","Engineering"),
+            ("ydwf_liuzhiyuan","Demo Member","Engineering"),("liuwenbin","Demo Member","Engineering"),
+            ("liuyang","Demo Member","Engineering"),("ydwf_liuhang","Demo Member","Engineering"),
+            ("liuchao","Demo Member","Engineering"),("ydwf_liuxiongwei","Demo Member","Engineering"),
+            ("liuqingyu","Demo Member","Engineering"),("shiweina","Demo Member","Engineering"),
+            ("zkr_yeningning","Demo Member","Engineering"),("zkr-lvhao","Demo Member","Engineering"),
+            ("wutianyue","Demo Member","Engineering"),("ydwf_wuwenli","Demo Member","Engineering"),
+            ("ydwf_zhoujiaheng","Demo Member","Engineering"),("tangxinxin","Demo Member","Engineering"),
+            ("jiangkuinan","Demo Member","Engineering"),("zkr-sunjiaqi","Demo Member","Engineering"),
+            ("sunpengfei","Demo Member","Engineering"),("cuijun","Demo Member","Engineering"),
+            ("zkr-changjinqiao","Demo Member","Engineering"),("kangjunfeng","Demo Member","Engineering"),
+            ("zhangweiping","Demo Member","Engineering"),("zhangjiqing","Demo Member","Engineering"),
+            ("zhangzhiqiang","Demo Member","Engineering"),("zhangxiaodi","Demo Member","Engineering"),
+            ("zhangqiyao","Demo Member","Engineering"),("zhanghonglei","Demo Member","Engineering"),
+            ("zhangruoyi","Demo Member","Engineering"),("ydwf_zhangziang","Demo Member","Engineering"),
+            ("xuchao","Demo Member","Engineering"),("gelupu","Demo Member","Engineering"),
+            ("zanshuhan","Demo Member","Engineering"),("libinghui","Demo Member","Engineering"),
+            ("lizijian","Demo Member","Engineering"),("lixuelin","Demo Member","Engineering"),
+            ("lijianfeng","Demo Member","Engineering"),("ydwf_lidongyan","Demo Member","Engineering"),
+            ("lijinde","Demo Member","Engineering"),("liyang01","Demo Member","Engineering"),
+            ("zkr_duxiongfei","Demo Member","Engineering"),("yangceyu","Demo Member","Engineering"),
+            ("chaihua","Demo Member","Engineering"),("liangjie","Demo Member","Engineering"),
+            ("duandongjun","Demo Member","Engineering"),("duanhuijun","Demo Member","Engineering"),
+            ("zkhc_duanyan","Demo Member","Engineering"),("wangcan","Demo Member","Engineering"),
+            ("wenqiangqiang","Demo Member","Engineering"),("wenmingwang","Demo Member","Engineering"),
+            ("ydwf_tengtailiu","Demo Member","Engineering"),("tengwenxiao","Demo Member","Engineering"),
+            ("ydwf_wangjiawen","Demo Member","Engineering"),("wangyu","Demo Member","Engineering"),
+            ("zkr-wangxianzun","Demo Member","Engineering"),("wangxiaolei","Demo Member","Engineering"),
+            ("wangjing","Demo Member","Engineering"),("wangze","Demo Member","Engineering"),
+            ("wangmeisu","Demo Member","Engineering"),("zkr_wangyuchao","Demo Member","Engineering"),
+            ("tianwenqiang","Demo Member","Engineering"),("baihaitang","Demo Member","Engineering"),
+            ("shixueyuan","Demo Member","Engineering"),("zhule","Demo Member","Engineering"),
+            ("xiaoweiwei","Demo Member","Engineering"),("zkr-xiaowenyuan","Demo Member","Engineering"),
+            ("huhesong","Demo Member","Engineering"),("hujunran","Demo Member","Engineering"),
+            ("zkhc_aikaili","Demo Member","Engineering"),("aihongwei","Demo Member","Engineering"),
+            ("ydwf_rongweizhou","Demo Member","Engineering"),("dongxiaochu","Demo Member","Engineering"),
+            ("zkr-dongchao","Demo Member","Engineering"),("dongjingtao","Demo Member","Engineering"),
+            ("xuehong","Demo Member","Engineering"),("guanhao","Demo Member","Engineering"),
+            ("ydwf_xuhongwei","Demo Member","Engineering"),("xuweijie","Demo Member","Engineering"),
+            ("xiejiying","Demo Member","Engineering"),("zkr_jialifu","Demo Member","Engineering"),
+            ("zhaoxinyang","Demo Member","Engineering"),("admin","Demo Member","Engineering"),
+            ("luping","Demo Member","Engineering"),("xinyizhe","Demo Member","Engineering"),
+            ("zhengdejuan","Demo Member","Engineering"),("zkr_haozihao","Demo Member","Engineering"),
+            ("fuqiang","Demo Member","Engineering"),("guomeng","Demo Member","Engineering"),
+            ("ydwf_guofeifei","Demo Member","Engineering"),("zkr_yanhao","Demo Member","Engineering"),
+            ("chenchuanyi","Demo Member","Engineering"),("chenbojia","Demo Member","Engineering"),
+            ("zkr_chenxiaoqiang","Demo Member","Engineering"),("chenlei","Demo Member","Engineering"),
+            ("suichunxia","Demo Member","Engineering"),("leiqing","Demo Member","Engineering"),
+            ("member_n","Member N","Engineering"),("member_o","Member O","Engineering"),
+            ("ydwf-maxiaohu","Demo Member","Engineering"),("gaoyifan","Demo Member","Engineering"),
+            ("ydwf_gaoweixing","Demo Member","Engineering"),("gaoweihang","Demo Member","Engineering"),
+            ("weibingbing","Demo Member","Engineering"),("huangyupeng","Demo Member","Engineering"),
+            ("huangzijun","Demo Member","Engineering"),("qisheng","Demo Member","Engineering"),
+            ("ydwf_gongguoqing","Demo Member","Engineering"),("wangcan","Demo Member","Engineering"),
+        ];
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        for (user_name, nick_name, dept_name) in members {
+            tx.execute(
+                "INSERT OR IGNORE INTO team_members (user_name, nick_name, dept_name) VALUES (?1, ?2, ?3)",
+                params![user_name, nick_name, dept_name],
+            ).map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_team_by_author(&self, author: &str) -> Option<String> {
+        let conn = self.conn.lock().ok()?;
+        let query = "SELECT dept_name FROM team_members WHERE user_name = ?1 OR nick_name = ?1 LIMIT 1";
+        conn.query_row(query, params![author], |r| r.get::<_, String>(0)).ok()
+    }
+
+    pub fn get_all_teams(&self) -> Result<Value, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare(
+            "SELECT dept_name, COUNT(*) as cnt FROM team_members GROUP BY dept_name ORDER BY cnt DESC"
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], |r| {
+            Ok(json!({
+                "dept_name": r.get::<_, String>(0)?,
+                "count": r.get::<_, i64>(1)?,
+            }))
+        }).map_err(|e| e.to_string())?;
+        let teams: Vec<Value> = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        Ok(json!(teams))
+    }
+    pub fn cleanup_no_author(&self) -> Result<Value, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+
+        let deleted_findings: i64 = tx.execute(
+            "DELETE FROM findings WHERE author IS NULL OR author = ''", []
+        ).map_err(|e| e.to_string())? as i64;
+
+        let deleted_tasks: i64 = tx.execute(
+            "DELETE FROM scan_tasks WHERE id NOT IN (SELECT DISTINCT task_id FROM findings WHERE task_id IS NOT NULL)", []
+        ).map_err(|e| e.to_string())? as i64;
+
+        let deleted_batches: i64 = tx.execute(
+            "DELETE FROM scan_batches WHERE id NOT IN (SELECT DISTINCT batch_id FROM findings WHERE batch_id IS NOT NULL)", []
+        ).map_err(|e| e.to_string())? as i64;
+
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(json!({ "deleted_findings": deleted_findings, "deleted_tasks": deleted_tasks, "deleted_batches": deleted_batches }))
     }
 }
 

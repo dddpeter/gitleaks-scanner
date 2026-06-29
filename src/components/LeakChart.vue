@@ -43,12 +43,12 @@ const props = withDefaults(defineProps<{
 const darkMode = inject<Ref<boolean>>('darkMode', { value: false } as any)
 const isDark = computed(() => darkMode.value)
 
-const textColor = computed(() => isDark.value ? 'rgba(255,255,255,0.82)' : '#333')
-const subTextColor = computed(() => isDark.value ? 'rgba(255,255,255,0.55)' : '#666')
-const borderColor = computed(() => isDark.value ? 'rgba(255,255,255,0.08)' : '#fff')
-const chartPrimary = computed(() => isDark.value ? '#00D4FF' : '#5c6bc0')
+const textColor = computed(() => isDark.value ? '#F0F6FC' : '#333')
+const subTextColor = computed(() => isDark.value ? '#8B949E' : '#666')
+const borderColor = computed(() => isDark.value ? 'rgba(48,54,61,0.8)' : '#fff')
+const chartPrimary = computed(() => isDark.value ? '#58A6FF' : '#5c6bc0')
 const chartGradient = computed(() => isDark.value
-  ? [{ offset: 0, color: '#00D4FF' }, { offset: 1, color: '#A855F7' }]
+  ? [{ offset: 0, color: '#58A6FF' }, { offset: 1, color: '#BC8CFF' }]
   : [{ offset: 0, color: '#5c6bc0' }, { offset: 1, color: '#7c3aed' }]
 )
 
@@ -60,10 +60,10 @@ const severityColors: Record<string, string> = {
 }
 
 const darkSeverityColors: Record<string, string> = {
-  HIGH: '#FF4757',
-  MEDIUM: '#FFA502',
-  LOW: '#ECCC68',
-  INFO: '#00D4FF',
+  HIGH: '#F85149',
+  MEDIUM: '#D29922',
+  LOW: '#E3B341',
+  INFO: '#58A6FF',
 }
 
 function getSeverityColor(name: string) {

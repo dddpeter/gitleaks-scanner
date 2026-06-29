@@ -2,12 +2,12 @@
   <n-space vertical :size="16">
     <n-grid :cols="5" :x-gap="12" :y-gap="12">
       <n-gi v-for="card in statCards" :key="card.label">
-        <n-card size="small" class="scan-stat-card" :style="{ borderLeft: `4px solid ${card.color}` }">
-          <div class="scan-stat-content">
-            <div class="scan-stat-value" :style="{ color: card.color }">{{ card.value }}</div>
-            <div class="scan-stat-label">{{ card.label }}</div>
-          </div>
-        </n-card>
+        <ColorStatCard
+          :color="card.colorKey"
+          :icon="card.icon"
+          :label="card.label"
+          :value="card.value"
+        />
       </n-gi>
     </n-grid>
 
@@ -259,11 +259,19 @@ import {
   SettingsOutline, PlayOutline, StopOutline, FlashOutline, GitBranchOutline,
   FilterOutline, SearchOutline, ListOutline, SpeedometerOutline, SyncOutline,
   TerminalOutline, TrashOutline, LayersOutline, TimeOutline, RefreshOutline,
+  FolderOutline, CheckmarkCircleOutline, FlameOutline,
 } from '@vicons/ionicons5'
+import ColorStatCard from '../components/ColorStatCard.vue'
 import { useScannerStore } from '../stores/scanner'
 
 const router = useRouter()
 const scanner = useScannerStore()
+
+function fmtDate(s: string) {
+  if (!s) return '-'
+  const d = new Date(s)
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`
+}
 const selectedProjectIds = ref<number[]>([])
 
 const selectedCount = computed(() => selectedProjectIds.value.length)
@@ -281,11 +289,11 @@ const statusLabel = (s: string) => {
 }
 
 const statCards = computed(() => [
-  { label: '可用项目', value: scanner.enabledProjects.length, color: '#2080F0' },
-  { label: '待扫描', value: scanner.filteredScanProjects.length, color: '#10B981' },
-  { label: '扫描模式', value: scanner.scanMode === 'full' ? '全量' : '快速', color: '#FF6B35' },
-  { label: '并发数', value: scanner.concurrency, color: '#7C3AED' },
-  { label: '发现泄露', value: scanner.totalFindings, color: scanner.totalFindings > 0 ? '#FF007A' : '#78909c' },
+  { label: '可用项目', value: scanner.enabledProjects.length, colorKey: 'azure',    icon: FolderOutline },
+  { label: '已选中',   value: selectedCount, colorKey: 'green',     icon: CheckmarkCircleOutline },
+  { label: '扫描模式', value: scanner.scanMode === 'full' ? '全量' : '快速', colorKey: 'amber', icon: SearchOutline },
+  { label: '并发数',   value: scanner.concurrency, colorKey: 'baltic',    icon: FlashOutline },
+  { label: '发现泄露', value: scanner.totalFindings, colorKey: scanner.totalFindings > 0 ? 'tangerine' : 'peach', icon: FlameOutline },
 ])
 
 const progressStats = computed(() => [
@@ -326,10 +334,18 @@ const batchColumns: DataTableColumns<any> = [
     title: '状态', key: 'status', width: 80,
     render: (row: any) => h(NTag, { type: statusType(row.status), size: 'small', round: true, bordered: false }, () => statusLabel(row.status)),
   },
-  { title: '创建时间', key: 'created_at', width: 180 },
+  { title: '创建时间', key: 'created_at', width: 180, render: (row: any) => fmtDate(row.created_at) },
   {
-    title: '操作', key: 'actions', width: 100,
-    render: (row: any) => h(NButton, { size: 'small', type: 'primary', secondary: true, onClick: () => goToFindings(row.id) }, () => '查看'),
+    title: '操作', key: 'actions', width: 140,
+    render: (row: any) => h(NSpace, { size: 4 }, () => {
+      const items: any[] = [
+        h(NButton, { size: 'small', type: 'primary', secondary: true, onClick: () => goToFindings(row.id) }, () => '查看'),
+      ]
+      if (row.status !== 'done') {
+        items.push(h(NButton, { size: 'small', type: 'warning', secondary: true, onClick: () => handleRetryBatch(row.id) }, () => '重试'))
+      }
+      return items
+    }),
   },
 ]
 
@@ -371,6 +387,24 @@ function handleCancelScan() {
 
 function goToFindings(batchId: number) {
   router.push({ name: 'Findings', query: { batch: String(batchId) } })
+}
+
+async function handleRetryBatch(batchId: number) {
+  const batch = scanner.batches.find(b => b.id === batchId)
+  if (!batch) return
+  if (batch.status === 'done') {
+    window.$message?.info('已完成批次无需重试')
+    return
+  }
+  if (!window.confirm(`确认重试批次 #${batchId}？\n将重新扫描该批次中失败/待处理的任务`)) return
+  try {
+    await invoke<{ batch_id: number; task_count: number }>('retry_scan_batch', { batchId, concurrency: scanner.concurrency })
+    window.$message?.success('重试批次已创建')
+    scanner.loadBatches()
+    scanner.isScanning = true
+  } catch (e: any) {
+    window.$message?.error(e.message || e || '重试失败')
+  }
 }
 
 onMounted(() => {

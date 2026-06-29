@@ -1,11 +1,14 @@
 <template>
   <n-space vertical :size="16">
-    <!-- Stat Cards -->
+    <!-- Stat Cards (炫彩玻璃) -->
     <n-grid :cols="6" :x-gap="12" :y-gap="12">
       <n-gi v-for="card in statCards" :key="card.label">
-        <n-card size="small" :style="{ borderLeft: `4px solid ${card.color}` }">
-          <n-statistic :label="card.label" :value="card.value" />
-        </n-card>
+        <ColorStatCard
+          :color="card.colorKey"
+          :icon="card.icon"
+          :label="card.label"
+          :value="card.value"
+        />
       </n-gi>
     </n-grid>
 
@@ -74,6 +77,11 @@ import { invoke } from '@tauri-apps/api/core'
 import { NSpace, NGrid, NGi, NCard, NStatistic, NDataTable } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import LeakChart from '../components/LeakChart.vue'
+import ColorStatCard from '../components/ColorStatCard.vue'
+import {
+  FlameOutline, WarningOutline, FolderOutline, GitCompareOutline,
+  ShieldCheckmarkOutline, CheckmarkDoneOutline,
+} from '@vicons/ionicons5'
 
 interface DashboardStats {
   total_projects: number
@@ -96,20 +104,23 @@ const stats = ref<DashboardStats>({
 })
 
 const statCards = computed(() => [
-  { label: '有效泄露', value: stats.value.valid_leaks, color: '#d32f2f' },
-  { label: '项目数', value: stats.value.total_projects, color: '#2080F0' },
-  { label: '扫描批次', value: stats.value.total_batches, color: '#10B981' },
-  { label: '高危', value: stats.value.high_count, color: '#FF6B35' },
-  { label: '误报', value: stats.value.fp_count, color: '#78909c' },
-  { label: '干净项目', value: stats.value.clean_projects, color: '#10B981' },
+  { label: '有效泄露', value: stats.value.valid_leaks, colorKey: 'tangerine', icon: FlameOutline },
+  { label: '高危',     value: stats.value.high_count,  colorKey: 'red',      icon: WarningOutline },
+  { label: '项目数',   value: stats.value.total_projects, colorKey: 'azure', icon: FolderOutline },
+  { label: '扫描批次', value: stats.value.total_batches, colorKey: 'baltic', icon: GitCompareOutline },
+  { label: '误报',     value: stats.value.fp_count,     colorKey: 'peach',   icon: ShieldCheckmarkOutline },
+  { label: '干净项目', value: stats.value.clean_projects, colorKey: 'green', icon: CheckmarkDoneOutline },
 ])
+
+function fmtDate(s: string) {
+  if (!s) return '-'
+  const d = new Date(s)
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`
+}
 
 // Trend line chart — leak count per batch over time
 const trendXData = computed(() =>
-  stats.value.batches.map(b => {
-    const d = new Date(b.created_at)
-    return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`
-  })
+  stats.value.batches.map(b => fmtDate(b.created_at).slice(5))
 )
 const trendData = computed(() =>
   stats.value.batches.map(b => ({ name: b.batch_name, value: b.valid_count }))
