@@ -1,0 +1,241 @@
+<template>
+  <n-space vertical :size="16">
+    <n-card title="误报规则管理" size="small">
+      <template #header-extra>
+        <n-space>
+          <n-button size="small" type="primary" @click="openAddModal">
+            <template #icon><n-icon><AddOutline /></n-icon></template>添加规则
+          </n-button>
+          <n-button size="small" type="warning" @click="handleReapply" :loading="reapplying">
+            <template #icon><n-icon><RefreshOutline /></n-icon></template>重新应用所有规则
+          </n-button>
+        </n-space>
+      </template>
+      <n-text depth="3" style="margin-bottom: 8px; display: block">
+        共 {{ rules.length }} 条规则（内置 {{ builtinCount }} 条，自定义 {{ rules.length - builtinCount }} 条）
+      </n-text>
+    </n-card>
+
+    <n-card size="small">
+      <n-data-table
+        :columns="columns"
+        :data="rules"
+        :row-key="(row: any) => row.id"
+        :loading="loading"
+        size="small"
+        :max-height="400"
+        virtual-scroll
+      />
+    </n-card>
+
+    <!-- 添加/编辑规则弹窗 -->
+    <n-modal v-model:show="showModal" preset="card" :title="editingRule ? '编辑误报规则' : '添加误报规则'" style="max-width: 650px">
+      <n-form label-placement="left" label-width="80" :model="form">
+        <n-form-item label="规则名称" required>
+          <n-input v-model:value="form.name" placeholder="如: Django Session Hash" :disabled="!!editingRule" />
+        </n-form-item>
+        <n-form-item label="匹配模式" required>
+          <n-input v-model:value="form.pattern" placeholder="正则表达式，如: _auth_user_hash" />
+        </n-form-item>
+        <n-form-item label="严重性">
+          <n-select v-model:value="form.severity" :options="severityOptions" />
+        </n-form-item>
+        <n-form-item label="描述">
+          <n-input v-model:value="form.description" type="textarea" placeholder="规则说明" />
+        </n-form-item>
+        <n-form-item label="测试规则">
+          <n-space vertical :size="8" style="width: 100%">
+            <n-input
+              v-model:value="testInput"
+              type="textarea"
+              :autosize="{ minRows: 2, maxRows: 4 }"
+              placeholder="输入测试文本，实时验证规则是否匹配"
+            />
+            <n-space align="center" :size="8">
+              <n-button size="small" @click="handleTestRule">
+                <template #icon><n-icon><FlaskOutline /></n-icon></template>测试
+              </n-button>
+              <n-tag v-if="testResult === true" type="success" size="small">
+                <template #icon><n-icon :size="14"><CheckmarkCircleOutline /></n-icon></template>匹配成功
+              </n-tag>
+              <n-tag v-else-if="testResult === false" type="error" size="small">
+                <template #icon><n-icon :size="14"><CloseCircleOutline /></n-icon></template>不匹配
+              </n-tag>
+              <n-tag v-else-if="testError" type="warning" size="small">
+                <template #icon><n-icon :size="14"><AlertCircleOutline /></n-icon></template>{{ testError }}
+              </n-tag>
+            </n-space>
+          </n-space>
+        </n-form-item>
+      </n-form>
+      <template #action>
+        <n-space>
+          <n-button @click="showModal = false">取消</n-button>
+          <n-button type="primary" :disabled="!form.name || !form.pattern" @click="handleSave">
+            {{ editingRule ? '保存修改' : '确认添加' }}
+          </n-button>
+        </n-space>
+      </template>
+    </n-modal>
+  </n-space>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, onMounted, h } from 'vue'
+import {
+  NCard, NSpace, NDataTable, NModal, NForm, NFormItem,
+  NInput, NSelect, NTag, NButton, NText, NIcon,
+} from 'naive-ui'
+import type { DataTableColumns } from 'naive-ui'
+import { invoke } from '@tauri-apps/api/core'
+import { AddOutline, RefreshOutline, FlaskOutline, CheckmarkCircleOutline, CloseCircleOutline, AlertCircleOutline } from '@vicons/ionicons5'
+
+interface FpRule {
+  id: number
+  name: string
+  pattern: string
+  description: string
+  severity: string
+  is_enabled: number
+  is_builtin: number
+  created_at: string
+}
+
+const rules = ref<FpRule[]>([])
+const loading = ref(false)
+const reapplying = ref(false)
+const showModal = ref(false)
+const editingRule = ref<FpRule | null>(null)
+const form = ref({ name: '', pattern: '', description: '', severity: 'ignore' })
+const testInput = ref('')
+const testResult = ref<boolean | null>(null)
+const testError = ref('')
+
+const builtinCount = computed(() => rules.value.filter(r => r.is_builtin).length)
+
+const severityOptions = [
+  { label: 'ignore — 完全忽略', value: 'ignore' },
+  { label: 'info — 标记为信息', value: 'info' },
+]
+
+const columns: DataTableColumns<FpRule> = [
+  { title: 'ID', key: 'id', width: 50 },
+  { title: '名称', key: 'name', width: 180 },
+  { title: '匹配模式', key: 'pattern', width: 260, ellipsis: { tooltip: true } },
+  { title: '描述', key: 'description', width: 200, ellipsis: { tooltip: true } },
+  {
+    title: '严重性', key: 'severity', width: 80,
+    render: (row: FpRule) => h(NTag, { type: row.severity === 'info' ? 'info' : 'default', size: 'small' }, () => row.severity)
+  },
+  {
+    title: '启用', key: 'is_enabled', width: 70,
+    render: (row: FpRule) => h(NTag, { type: row.is_enabled ? 'success' : 'default', size: 'small' }, () => row.is_enabled ? '启用' : '禁用')
+  },
+  {
+    title: '内置', key: 'is_builtin', width: 60,
+    render: (row: FpRule) => h(NTag, { type: row.is_builtin ? 'info' : 'default', size: 'small' }, () => row.is_builtin ? '是' : '否')
+  },
+  {
+    title: '操作', key: 'actions', width: 160,
+    render: (row: FpRule) => h(NSpace, { size: 4 }, () => [
+      h(NButton, { size: 'small', onClick: () => handleToggle(row) }, () => row.is_enabled ? '禁用' : '启用'),
+      h(NButton, { size: 'small', onClick: () => openEditModal(row) }, () => '编辑'),
+      !row.is_builtin ? h(NButton, { size: 'small', type: 'error', onClick: () => handleDelete(row.id) }, () => '删除') : null,
+    ])
+  },
+]
+
+function openAddModal() {
+  editingRule.value = null
+  form.value = { name: '', pattern: '', description: '', severity: 'ignore' }
+  testInput.value = ''
+  testResult.value = null
+  testError.value = ''
+  showModal.value = true
+}
+
+function openEditModal(rule: FpRule) {
+  editingRule.value = rule
+  form.value = { name: rule.name, pattern: rule.pattern, description: rule.description, severity: rule.severity }
+  testInput.value = ''
+  testResult.value = null
+  testError.value = ''
+  showModal.value = true
+}
+
+function handleTestRule() {
+  testResult.value = null
+  testError.value = ''
+  if (!form.value.pattern || !testInput.value) {
+    testError.value = '请输入匹配模式和测试文本'
+    return
+  }
+  try {
+    const regex = new RegExp(form.value.pattern, 'i')
+    testResult.value = regex.test(testInput.value)
+  } catch (e: any) {
+    testError.value = `正则语法错误: ${e.message}`
+  }
+}
+
+async function loadRules() {
+  loading.value = true
+  try {
+    const data = await invoke<FpRule[]>('get_fp_rules')
+    rules.value = data
+  } finally {
+    loading.value = false
+  }
+}
+
+async function handleSave() {
+  if (editingRule.value) {
+    await invoke('add_fp_rule', {
+      name: form.value.name,
+      description: form.value.description,
+      pattern: form.value.pattern,
+      severity: form.value.severity,
+      isBuiltin: editingRule.value.is_builtin,
+    })
+    window.$message?.success('规则已更新')
+  } else {
+    await invoke('add_fp_rule', {
+      name: form.value.name,
+      description: form.value.description,
+      pattern: form.value.pattern,
+      severity: form.value.severity,
+      isBuiltin: 0,
+    })
+    window.$message?.success('规则已添加')
+  }
+  showModal.value = false
+  await loadRules()
+}
+
+async function handleDelete(id: number) {
+  await invoke('delete_fp_rule', { id })
+  await loadRules()
+  window.$message?.success('规则已删除')
+}
+
+async function handleToggle(rule: FpRule) {
+  const newVal = rule.is_enabled ? 0 : 1
+  await invoke('toggle_fp_rule', { id: rule.id, enabled: newVal })
+  await loadRules()
+}
+
+async function handleReapply() {
+  reapplying.value = true
+  try {
+    const result = await invoke<{ count: number }>('reapply_fp_rules')
+    window.$message?.success(`已应用规则，影响 ${result?.count || 0} 条发现`)
+    await loadRules()
+  } catch (e: any) {
+    window.$message?.error(e.message || '操作失败')
+  } finally {
+    reapplying.value = false
+  }
+}
+
+onMounted(() => loadRules())
+</script>

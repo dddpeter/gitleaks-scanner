@@ -1,0 +1,156 @@
+import { defineStore } from 'pinia'
+import { ref, computed } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
+
+export interface Finding {
+  id: number
+  task_id: number
+  project_id: number
+  batch_id: number
+  rule_id: string
+  severity: string
+  file_path: string
+  start_line: number
+  end_line: number
+  secret: string
+  author: string
+  commit_sha: string
+  commit_date: string
+  commit_msg: string
+  entropy: number
+  is_false_positive: number
+  fp_rule: string
+  reviewed: number
+  created_at: string
+  project_name: string
+  git_url: string
+  diff: string
+}
+
+export const useFindingsStore = defineStore('findings', () => {
+  const findings = ref<Finding[]>([])
+  const loading = ref(false)
+  const selectedRowKeys = ref<number[]>([])
+  const filterSeverity = ref<string | null>(null)
+  const filterStatus = ref<string | null>(null)
+  const filterProject = ref<string | null>(null)
+  const filterBatchId = ref<number | null>(null)
+  const filterKeyword = ref('')
+  const totalCount = ref(0)
+
+  const filteredFindings = computed(() => {
+    let result = findings.value
+    if (filterSeverity.value) {
+      result = result.filter(f => f.severity === filterSeverity.value)
+    }
+    if (filterStatus.value) {
+      const st = filterStatus.value
+      if (st === 'false_positive') {
+        result = result.filter(f => f.is_false_positive === 1)
+      } else if (st === 'confirmed') {
+        result = result.filter(f => f.reviewed === 1 && f.is_false_positive === 0)
+      } else if (st === 'pending') {
+        result = result.filter(f => f.reviewed === 0 && f.is_false_positive === 0)
+      }
+    }
+    if (filterProject.value) {
+      result = result.filter(f => f.project_name === filterProject.value)
+    }
+    if (filterBatchId.value) {
+      result = result.filter(f => f.batch_id === filterBatchId.value)
+    }
+    if (filterKeyword.value) {
+      const kw = filterKeyword.value.toLowerCase()
+      result = result.filter(f =>
+        f.rule_id.toLowerCase().includes(kw) ||
+        f.file_path.toLowerCase().includes(kw) ||
+        f.secret.toLowerCase().includes(kw) ||
+        (f.author && f.author.toLowerCase().includes(kw)) ||
+        (f.commit_sha && f.commit_sha.toLowerCase().includes(kw)) ||
+        (f.project_name && f.project_name.toLowerCase().includes(kw))
+      )
+    }
+    return result
+  })
+
+  const severityCounts = computed(() => {
+    const counts: Record<string, number> = { high: 0, medium: 0, low: 0 }
+    for (const f of findings.value) {
+      if (!f.is_false_positive) {
+        const sev = f.severity || 'low'
+        counts[sev] = (counts[sev] || 0) + 1
+      }
+    }
+    return counts
+  })
+
+  const projectOptions = computed(() => {
+    const names = [...new Set(findings.value.map(f => f.project_name).filter(Boolean))].sort()
+    return names.map(n => ({ label: n, value: n }))
+  })
+
+  const batchOptions = computed(() => {
+    const map = new Map<number, string>()
+    for (const f of findings.value) {
+      if (f.batch_id && !map.has(f.batch_id)) {
+        map.set(f.batch_id, `批次 #${f.batch_id}`)
+      }
+    }
+    return [...map.entries()].sort((a, b) => b[0] - a[0]).map(([id, label]) => ({ label, value: id }))
+  })
+
+  async function loadFindings(batchId?: number) {
+    loading.value = true
+    try {
+      const data = await invoke<{ data: Finding[]; total: number }>('get_findings', {
+        page: 1,
+        pageSize: 10000,
+        severity: null,
+        projectId: null,
+        ruleId: null,
+        status: null,
+        keyword: null,
+        batchId: batchId || null,
+      })
+      findings.value = data.data || []
+      totalCount.value = data.total || 0
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function batchMarkFalsePositive(ids: number[]) {
+    await invoke('batch_mark_fp', { ids, status: 'false_positive', fpRule: null })
+    for (const id of ids) {
+      const f = findings.value.find(f => f.id === id)
+      if (f) {
+        f.is_false_positive = 1
+        f.reviewed = 1
+      }
+    }
+  }
+
+  async function updateFindingStatus(id: number, status: string) {
+    await invoke('batch_mark_fp', { ids: [id], status, fpRule: null })
+    const f = findings.value.find(f => f.id === id)
+    if (f) {
+      if (status === 'false_positive') {
+        f.is_false_positive = 1
+        f.reviewed = 1
+      } else if (status === 'confirmed') {
+        f.is_false_positive = 0
+        f.reviewed = 1
+      } else if (status === 'pending') {
+        f.is_false_positive = 0
+        f.reviewed = 0
+      }
+    }
+  }
+
+  return {
+    findings, loading, selectedRowKeys,
+    filterSeverity, filterStatus, filterProject, filterBatchId, filterKeyword,
+    totalCount, filteredFindings, severityCounts, projectOptions, batchOptions,
+    loadFindings, batchMarkFalsePositive, updateFindingStatus,
+  }
+})
