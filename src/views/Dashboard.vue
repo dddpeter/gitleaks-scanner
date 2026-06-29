@@ -74,7 +74,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { NSpace, NGrid, NGi, NCard, NStatistic, NDataTable } from 'naive-ui'
+import { NSpace, NGrid, NGi, NCard, NDataTable } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import LeakChart from '../components/LeakChart.vue'
 import ColorStatCard from '../components/ColorStatCard.vue'
@@ -104,12 +104,12 @@ const stats = ref<DashboardStats>({
 })
 
 const statCards = computed(() => [
-  { label: '有效泄露', value: stats.value.valid_leaks, colorKey: 'tangerine', icon: FlameOutline },
-  { label: '高危',     value: stats.value.high_count,  colorKey: 'red',      icon: WarningOutline },
-  { label: '项目数',   value: stats.value.total_projects, colorKey: 'azure', icon: FolderOutline },
-  { label: '扫描批次', value: stats.value.total_batches, colorKey: 'baltic', icon: GitCompareOutline },
-  { label: '误报',     value: stats.value.fp_count,     colorKey: 'peach',   icon: ShieldCheckmarkOutline },
-  { label: '干净项目', value: stats.value.clean_projects, colorKey: 'green', icon: CheckmarkDoneOutline },
+  { label: '有效泄露', value: stats.value.valid_leaks, colorKey: 'tangerine' as const, icon: FlameOutline },
+  { label: '高危',     value: stats.value.high_count,  colorKey: 'red' as const,      icon: WarningOutline },
+  { label: '项目数',   value: stats.value.total_projects, colorKey: 'azure' as const, icon: FolderOutline },
+  { label: '扫描批次', value: stats.value.total_batches, colorKey: 'baltic' as const, icon: GitCompareOutline },
+  { label: '误报',     value: stats.value.fp_count,     colorKey: 'peach' as const,   icon: ShieldCheckmarkOutline },
+  { label: '干净项目', value: stats.value.clean_projects, colorKey: 'green' as const, icon: CheckmarkDoneOutline },
 ])
 
 function fmtDate(s: string) {

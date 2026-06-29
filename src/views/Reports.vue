@@ -192,7 +192,7 @@ async function handleSave() {
       const content = await readFile(backendPath)
       await writeFile(filePath, content)
     } else {
-      await writeFile(filePath, reportContent.value)
+      await writeFile(filePath, new TextEncoder().encode(reportContent.value))
     }
     window.$message?.success(`已保存到: ${filePath}`)
   } catch (e: any) {

@@ -44,7 +44,6 @@ const darkMode = inject<Ref<boolean>>('darkMode', { value: false } as any)
 const isDark = computed(() => darkMode.value)
 
 const textColor = computed(() => isDark.value ? '#F0F6FC' : '#333')
-const subTextColor = computed(() => isDark.value ? '#8B949E' : '#666')
 const borderColor = computed(() => isDark.value ? 'rgba(48,54,61,0.8)' : '#fff')
 const chartPrimary = computed(() => isDark.value ? '#58A6FF' : '#5c6bc0')
 const chartGradient = computed(() => isDark.value

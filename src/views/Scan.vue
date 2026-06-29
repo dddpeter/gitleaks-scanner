@@ -252,7 +252,7 @@ import {
   NCard, NSpace, NGrid, NGi, NForm, NFormItem,
   NRadioGroup, NRadioButton, NInputNumber, NInput, NSelect,
   NCollapse, NCollapseItem, NProgress, NLog, NDataTable,
-  NTag, NButton, NText, NIcon, NStatistic,
+  NTag, NButton, NText, NIcon,
 } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import {
@@ -263,6 +263,7 @@ import {
 } from '@vicons/ionicons5'
 import ColorStatCard from '../components/ColorStatCard.vue'
 import { useScannerStore } from '../stores/scanner'
+import { invoke } from '@tauri-apps/api/core'
 
 const router = useRouter()
 const scanner = useScannerStore()
@@ -289,11 +290,11 @@ const statusLabel = (s: string) => {
 }
 
 const statCards = computed(() => [
-  { label: '可用项目', value: scanner.enabledProjects.length, colorKey: 'azure',    icon: FolderOutline },
-  { label: '已选中',   value: selectedCount, colorKey: 'green',     icon: CheckmarkCircleOutline },
-  { label: '扫描模式', value: scanner.scanMode === 'full' ? '全量' : '快速', colorKey: 'amber', icon: SearchOutline },
-  { label: '并发数',   value: scanner.concurrency, colorKey: 'baltic',    icon: FlashOutline },
-  { label: '发现泄露', value: scanner.totalFindings, colorKey: scanner.totalFindings > 0 ? 'tangerine' : 'peach', icon: FlameOutline },
+  { label: '可用项目', value: scanner.enabledProjects.length, colorKey: 'azure' as const,    icon: FolderOutline },
+  { label: '已选中',   value: selectedCount.value, colorKey: 'green' as const,     icon: CheckmarkCircleOutline },
+  { label: '扫描模式', value: scanner.scanMode === 'full' ? '全量' : '快速', colorKey: 'amber' as const, icon: SearchOutline },
+  { label: '并发数',   value: scanner.concurrency, colorKey: 'baltic' as const,    icon: FlashOutline },
+  { label: '发现泄露', value: scanner.totalFindings, colorKey: (scanner.totalFindings > 0 ? 'tangerine' : 'peach') as 'tangerine' | 'peach', icon: FlameOutline },
 ])
 
 const progressStats = computed(() => [
