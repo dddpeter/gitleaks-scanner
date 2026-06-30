@@ -24,7 +24,7 @@ export interface Finding {
   created_at: string
   project_name: string
   git_url: string
-  team_name: string
+  team_name: string | null
   diff: string
   assignee_id: number | null
   assignee_name: string | null
@@ -39,6 +39,17 @@ export interface TeamMember {
   nick_name: string
   dept_name: string
   email: string
+}
+
+export interface TeamDefault {
+  id: number
+  team_name: string
+  assignee_id: number
+  assignee_name: string | null
+  assignee_email: string | null
+  dept_name: string | null
+  note: string
+  updated_at: string | null
 }
 
 export const useFindingsStore = defineStore('findings', () => {
@@ -121,7 +132,7 @@ export const useFindingsStore = defineStore('findings', () => {
     return names.map(n => ({ label: n, value: n }))
   })
   const teamOptions = computed(() => {
-    const names = [...new Set(findings.value.map(f => f.team_name).filter(Boolean))].sort()
+    const names = [...new Set(findings.value.map(f => f.team_name).filter((n): n is string => !!n))].sort()
     const options = names.map(n => ({ label: n, value: n }))
     const hasUnassigned = findings.value.some(f => !f.team_name)
     if (hasUnassigned) {
@@ -199,8 +210,24 @@ export const useFindingsStore = defineStore('findings', () => {
     }
   }
 
-  async function exportAssignmentsXlsx(saveDir: string): Promise<string[]> {
-    return await invoke<string[]>('export_assignments_xlsx', { saveDir })
+  async function exportAssignmentsXlsx(saveDir: string, batchId: number): Promise<string[]> {
+    return await invoke<string[]>('export_assignments_xlsx', { saveDir, batchId })
+  }
+
+  async function batchAutoAssign(batchId: number, overwrite = false): Promise<{ assigned: number }> {
+    return await invoke<{ assigned: number }>('batch_auto_assign', { batchId, overwrite })
+  }
+
+  async function loadTeamDefaults(): Promise<TeamDefault[]> {
+    return await invoke<TeamDefault[]>('list_team_defaults')
+  }
+
+  async function upsertTeamDefault(teamName: string, assigneeId: number, note?: string): Promise<void> {
+    await invoke('upsert_team_default', { teamName, assigneeId, note: note || '' })
+  }
+
+  async function deleteTeamDefault(teamName: string): Promise<void> {
+    await invoke('delete_team_default', { teamName })
   }
 
   async function loadFindings(batchId?: number) {
@@ -271,5 +298,6 @@ export const useFindingsStore = defineStore('findings', () => {
     authorOptions, teamOptions,
     loadFindings, loadBatches, batchMarkFalsePositive, updateFindingStatus, updateFindingTeam,
     teamMembers, loadTeamMembers, assignFinding, batchAssignFindings, unassignFinding, exportAssignmentsXlsx,
+    loadTeamDefaults, upsertTeamDefault, deleteTeamDefault, batchAutoAssign,
   }
 })

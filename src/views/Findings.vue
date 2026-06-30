@@ -27,6 +27,14 @@
           >
             导出分配报告
           </n-button>
+          <n-button
+            type="warning"
+            size="small"
+            :loading="autoAssigning"
+            @click="handleAutoAssign"
+          >
+            自动分配
+          </n-button>
           <n-button size="small" @click="store.loadFindings()">
             <template #icon><n-icon><RefreshOutline /></n-icon></template>刷新
           </n-button>
@@ -219,6 +227,22 @@
         </n-space>
       </template>
     </n-modal>
+
+    <n-modal v-model:show="showExportBatchModal" preset="dialog" title="选择导出批次" style="width: 480px">
+      <n-select
+        v-model:value="exportBatchId"
+        :options="store.batchOptions"
+        placeholder="请选择要导出的批次"
+        filterable
+        style="margin-top: 12px"
+      />
+      <template #action>
+        <n-space>
+          <n-button @click="showExportBatchModal = false">取消</n-button>
+          <n-button type="primary" :loading="exporting" @click="doExportAssignments">确认导出</n-button>
+        </n-space>
+      </template>
+    </n-modal>
   </n-space>
 </template>
 
@@ -353,6 +377,9 @@ const assignMode = ref<'single' | 'batch'>('single')
 const assignTarget = ref<Finding | null>(null)
 const assigning = ref(false)
 const exporting = ref(false)
+const autoAssigning = ref(false)
+const showExportBatchModal = ref(false)
+const exportBatchId = ref<number | null>(null)
 const assignForm = ref<{ assignee_id: number | null; note: string; mode: string }>({
   assignee_id: null,
   note: '',
@@ -425,6 +452,35 @@ async function submitAssign() {
     assigning.value = false
   }
 }
+async function handleAutoAssign() {
+  const batchId = store.filterBatchId
+  if (!batchId) { window.$message?.warning('请先选择批次'); return }
+  const assignedCount = store.findings.filter(f => f.assignee_id).length
+  const doAssign = async (overwrite: boolean) => {
+    autoAssigning.value = true
+    try {
+      const res = await store.batchAutoAssign(batchId, overwrite)
+      window.$message?.success(`已自动分配 ${res.assigned} 条`)
+      await store.loadFindings()
+    } catch (e: any) {
+      window.$message?.error(e.message || '自动分配失败')
+    } finally {
+      autoAssigning.value = false
+    }
+  }
+  if (assignedCount > 0) {
+    window.$dialog?.warning({
+      title: '存在已分配条目',
+      content: `当前批次有 ${assignedCount} 条已分配，是否覆盖？`,
+      positiveText: '覆盖已分配',
+      negativeText: '仅分配未分配',
+      onPositiveClick: () => doAssign(true),
+      onNegativeClick: () => doAssign(false),
+    })
+  } else {
+    doAssign(false)
+  }
+}
 
 async function handleUnassign(row: Finding) {
   try {
@@ -436,11 +492,25 @@ async function handleUnassign(row: Finding) {
 }
 
 async function handleExportAssignments() {
+  if (!store.batchOptions.length) {
+    window.$message?.warning('没有可用的批次')
+    return
+  }
+  exportBatchId.value = store.batchOptions.length === 1 ? store.batchOptions[0].value : null
+  showExportBatchModal.value = true
+}
+
+async function doExportAssignments() {
+  if (!exportBatchId.value) {
+    window.$message?.warning('请选择批次')
+    return
+  }
   exporting.value = true
+  showExportBatchModal.value = false
   try {
     const dir = await openDialog({ directory: true, multiple: false, title: '选择导出目录' })
     if (!dir) return
-    const paths = await store.exportAssignmentsXlsx(dir as string)
+    const paths = await store.exportAssignmentsXlsx(dir as string, exportBatchId.value)
     window.$message?.success(`已导出 ${paths.length} 个 xlsx 到 ${dir}`)
   } catch (e: any) {
     window.$message?.error(e.message || '导出失败')

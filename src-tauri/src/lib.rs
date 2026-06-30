@@ -1200,121 +1200,164 @@ async fn get_assignment_cmd(
     Ok(json!(result))
 }
 
-/// 导出分配报告：按团队拆 4 个 xlsx，文件名加日期后缀
-/// 未分配的 finding 也导出到该团队的 "未分配" 区
+// ========== Team Default Assignees ==========
+// maintainer 2026-06-30 拍板：每个团队配一个默认分配人，
+// 导出 xlsx 时未分配的条目自动落到该团队默认成员头上，标记为"自动分配"。
+
+#[tauri::command]
+async fn list_team_defaults(
+    state: tauri::State<'_, AppState>,
+) -> Result<Value, String> {
+    let rows = state.db.list_team_defaults()?;
+    Ok(json!(rows))
+}
+
+#[tauri::command]
+async fn get_team_default(
+    state: tauri::State<'_, AppState>,
+    team_name: String,
+) -> Result<Value, String> {
+    let rows = state.db.list_team_defaults()?;
+    let matched = rows.into_iter().find(|r| r["team_name"].as_str() == Some(&team_name));
+    Ok(json!(matched))
+}
+
+#[tauri::command]
+async fn upsert_team_default(
+    state: tauri::State<'_, AppState>,
+    team_name: String,
+    assignee_id: i64,
+    note: Option<String>,
+) -> Result<(), String> {
+    state.db.upsert_team_default(&team_name, assignee_id, note.as_deref())
+}
+
+#[tauri::command]
+async fn delete_team_default(
+    state: tauri::State<'_, AppState>,
+    team_name: String,
+) -> Result<(), String> {
+    state.db.delete_team_default(&team_name)
+}
+
+#[tauri::command]
+async fn batch_auto_assign(
+    state: tauri::State<'_, AppState>,
+    batch_id: i64,
+    overwrite: bool,
+) -> Result<Value, String> {
+    let count = state.db.batch_auto_assign(batch_id, overwrite)?;
+    Ok(json!({ "assigned": count }))
+}
+
+/// 导出分配报告：按 batch_id × team_name 笛卡尔积拆 xlsx
+/// 1. 查该 batch 下所有 findings，按 COALESCE(manual_team_name, p.team_name) 确定团队
+/// 2. 责任人=提交者，解决人=提交者或指定人，是否解决留空，误报不导出
+/// 3. 19 列 xlsx，文件名 batch-{id}-{team}_{date}.xlsx
 #[tauri::command]
 async fn export_assignments_xlsx(
     state: tauri::State<'_, AppState>,
     save_dir: String,
+    batch_id: i64,
 ) -> Result<Value, String> {
     use rust_xlsxwriter::{Workbook, Format, FormatAlign, FormatBorder};
+    use std::collections::BTreeMap;
 
     let date_str = chrono::Local::now().format("%Y%m%d").to_string();
-
-    // 1. 查 4 个团队 + 该团队所有成员 ID
-    let all_members = state.db.list_team_members_with_email()?;
-    let teams_map: std::collections::BTreeMap<String, Vec<i64>> = {
-        let mut m: std::collections::BTreeMap<String, Vec<i64>> = std::collections::BTreeMap::new();
-        for mb in &all_members {
-            let dept = mb["dept_name"].as_str().unwrap_or("").to_string();
-            let id = mb["id"].as_i64().unwrap_or(0);
-            m.entry(dept).or_default().push(id);
-        }
-        m
-    };
-
-    // 2. 查全部分配 + 全量 finding（未分配的需要在导出时回查）
+    let _ = state.db.batch_auto_assign(batch_id, false);
     let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
 
-    // 查所有已分配的 finding
-    let mut assigned_stmt = conn.prepare(
-        "SELECT f.id, p.sv_name, p.sys_name, p.git_url, f.rule_id, f.severity, \
-         f.file_path, f.start_line, tm.nick_name, COALESCE(tm.email,''), \
-         f.commit_sha, f.commit_date, f.commit_msg, f.secret, f.reviewed, a.note, tm.dept_name \
-         FROM assignments a \
-         JOIN findings f ON a.finding_id=f.id \
-         JOIN team_members tm ON a.assignee_id=tm.id \
-         LEFT JOIN projects p ON f.project_id=p.id"
-    ).map_err(|e| e.to_string())?;
-    let mut assigned_rows: Vec<(i64, String, String, String, String, String, String, i64, String, String, String, String, String, String, i64, String, String)> = Vec::new();
-    let mut rows_iter = assigned_stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, String>(4)?,
-            row.get::<_, String>(5)?,
-            row.get::<_, String>(6)?,
-            row.get::<_, i64>(7)?,
-            row.get::<_, String>(8)?,
-            row.get::<_, String>(9)?,
-            row.get::<_, String>(10)?,
-            row.get::<_, String>(11)?,
-            row.get::<_, String>(12)?,
-            row.get::<_, String>(13)?,
-            row.get::<_, i64>(14)?,
-            row.get::<_, String>(15)?,
-            row.get::<_, String>(16)?,
-        ))
-    }).map_err(|e| e.to_string())?;
-    for r in rows_iter {
-        assigned_rows.push(r.map_err(|e| e.to_string())?);
+    let team_defaults: BTreeMap<String, String> = {
+        let mut s = conn.prepare(
+            "SELECT tda.team_name, tm.nick_name \
+             FROM team_default_assignees tda \
+             JOIN team_members tm ON tda.assignee_id = tm.id"
+        ).map_err(|e| e.to_string())?;
+        let x = s.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }).map_err(|e| e.to_string())?
+          .collect::<Result<BTreeMap<_, _>, _>>()
+          .map_err(|e| e.to_string())?;
+        x
+    };
+
+    #[derive(Clone)]
+    struct Row {
+        sv_name: String, sys_name: String, git_url: String,
+        rule_id: String, severity: String, file_path: String, start_line: i64,
+        commit_sha: String, commit_date: String, commit_msg: String,
+        secret: String, note: String,
+        team_name: String,
+        author: String,
+        author_email: String,
     }
-    drop(assigned_stmt);
 
-    // 查所有未分配的 finding（maintainer拍板：未分配的也导出到该团队 “未分配” 区）
-    let mut unassigned_stmt = conn.prepare(
-        "SELECT f.id, p.sv_name, p.sys_name, p.git_url, f.rule_id, f.severity, \
-         f.file_path, f.start_line, f.commit_sha, f.commit_date, f.commit_msg, f.secret, f.reviewed, p.sys_name \
-         FROM findings f \
-         LEFT JOIN assignments a ON f.id=a.finding_id \
-         LEFT JOIN projects p ON f.project_id=p.id \
-         WHERE a.id IS NULL"
-    ).map_err(|e| e.to_string())?;
-    let mut unassigned_rows: Vec<(i64, String, String, String, String, String, String, i64, String, String, String, String, i64, String)> = Vec::new();
-    let mut rows_iter = unassigned_stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, String>(4)?,
-            row.get::<_, String>(5)?,
-            row.get::<_, String>(6)?,
-            row.get::<_, i64>(7)?,
-            row.get::<_, String>(8)?,
-            row.get::<_, String>(9)?,
-            row.get::<_, String>(10)?,
-            row.get::<_, String>(11)?,
-            row.get::<_, i64>(12)?,
-            row.get::<_, String>(13)?,
-        ))
-    }).map_err(|e| e.to_string())?;
-    for r in rows_iter {
-        unassigned_rows.push(r.map_err(|e| e.to_string())?);
+    let rows: Vec<Row> = {
+        let mut s = conn.prepare(
+            "SELECT f.id, p.sv_name, p.sys_name, p.git_url, f.rule_id, f.severity, \
+             f.file_path, f.start_line, f.commit_sha, f.commit_date, f.commit_msg, \
+             f.secret, COALESCE(a.note,''), \
+             COALESCE(f.manual_team_name, p.team_name) as team_name, \
+             COALESCE(f.author,'') as author, \
+             (SELECT COALESCE(tm_auth.email,'') FROM team_members tm_auth \
+              WHERE tm_auth.user_name=f.author OR tm_auth.nick_name=f.author LIMIT 1) as author_email \
+             FROM findings f \
+             LEFT JOIN projects p ON f.project_id = p.id \
+             LEFT JOIN assignments a ON f.id = a.finding_id \
+             LEFT JOIN team_members tm_assignee ON a.assignee_id = tm_assignee.id \
+             WHERE f.batch_id = ?1 AND f.is_false_positive = 0"
+        ).map_err(|e| e.to_string())?;
+        let result = s.query_map(params![batch_id], |row| {
+            Ok(Row {
+                sv_name: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                sys_name: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                git_url: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                rule_id: row.get::<_, String>(4)?,
+                severity: row.get::<_, String>(5)?,
+                file_path: row.get::<_, String>(6)?,
+                start_line: row.get::<_, i64>(7)?,
+                commit_sha: row.get::<_, String>(8)?,
+                commit_date: row.get::<_, String>(9)?,
+                commit_msg: row.get::<_, String>(10)?,
+                secret: row.get::<_, String>(11)?,
+                note: row.get::<_, String>(12)?,
+                team_name: row.get::<_, Option<String>>(13)?.unwrap_or_default(),
+                author: row.get::<_, String>(14)?,
+                author_email: row.get::<_, Option<String>>(15)?.unwrap_or_default(),
+            })
+        }).map_err(|e| e.to_string())?
+          .collect::<Result<Vec<_>, _>>()
+          .map_err(|e| e.to_string())?;
+        result
+    };
+    drop(conn);
+
+    if rows.is_empty() {
+        return Ok(json!([]));
     }
-    drop(unassigned_stmt);
 
-    drop(conn); // 释放锁
+    let mut grouped: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    for r in rows {
+        grouped.entry(r.team_name.clone()).or_default().push(r);
+    }
 
-    // 3. 准备 19 列 header （与 /reports/*.xlsx 100% 一致）
     let headers = [
         "序号", "项目名", "系统名称", "Git 仓库地址", "泄露数量", "规则", "严重级别",
         "文件路径", "行号", "责任人", "责任人邮箱", "Commit", "日期", "匹配内容",
         "泄露密文", "是否解决", "解决人", "备注", "所属团队",
     ];
 
-    // 4. 为每个团队生成 xlsx
     let mut output_paths: Vec<String> = Vec::new();
     std::fs::create_dir_all(&save_dir).ok();
 
-    for (dept, _member_ids) in &teams_map {
+    let col_widths = [6.0, 24.0, 16.0, 50.0, 8.0, 18.0, 10.0, 40.0, 6.0, 12.0, 22.0, 10.0, 20.0, 30.0, 30.0, 8.0, 12.0, 20.0, 20.0];
+
+    for (team_name, team_rows) in &grouped {
+        if team_name.is_empty() { continue; }
         let mut wb = Workbook::new();
         let sheet = wb.add_worksheet();
         sheet.set_name("泄露详情明细").map_err(|e| e.to_string())?;
 
-        // 表头格式
         let header_fmt = Format::new()
             .set_bold()
             .set_background_color("#D6E6FF")
@@ -1324,92 +1367,43 @@ async fn export_assignments_xlsx(
         for (i, h) in headers.iter().enumerate() {
             sheet.write_string_with_format(0, i as u16, *h, &header_fmt).map_err(|e| e.to_string())?;
         }
+        for (i, w) in col_widths.iter().enumerate() {
+            sheet.set_column_width(i as u16, *w).map_err(|e| e.to_string())?;
+        }
 
-        // 列宽
-        sheet.set_column_width(0, 6.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(1, 24.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(2, 16.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(3, 50.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(4, 8.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(5, 18.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(6, 10.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(7, 40.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(8, 6.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(9, 12.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(10, 22.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(11, 10.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(12, 20.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(13, 30.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(14, 30.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(15, 8.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(16, 12.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(17, 20.0).map_err(|e| e.to_string())?;
-        sheet.set_column_width(18, 20.0).map_err(|e| e.to_string())?;
-
-        let cell_fmt = Format::new().set_border(FormatBorder::Thin);
-
+        let cell_fmt = Format::new().set_border(FormatBorder::Thin).set_text_wrap();
         let mut row_idx: u32 = 1;
         let mut seq: u32 = 1;
 
-        // 1) 该团队的已分配 finding
-        for r in assigned_rows.iter().filter(|r| r.16 == *dept) {
+        for r in team_rows {
+            let resolver = team_defaults.get(team_name)
+                .cloned()
+                .unwrap_or_else(|| r.author.clone());
+
             sheet.write_string_with_format(row_idx, 0, &seq.to_string(), &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 1, &r.1, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 2, &r.2, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 3, &r.3, &cell_fmt).map_err(|e| e.to_string())?;
+            sheet.write_string_with_format(row_idx, 1, &r.sv_name, &cell_fmt).map_err(|e| e.to_string())?;
+            sheet.write_string_with_format(row_idx, 2, &r.sys_name, &cell_fmt).map_err(|e| e.to_string())?;
+            sheet.write_string_with_format(row_idx, 3, &r.git_url, &cell_fmt).map_err(|e| e.to_string())?;
             sheet.write_string_with_format(row_idx, 4, "1", &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 5, &r.4, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 6, &r.5.to_uppercase(), &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 7, &r.6, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_number_with_format(row_idx, 8, r.7 as f64, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 9, &r.8, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 10, &r.9, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 11, &r.10, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 12, &r.11, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 13, &r.12, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 14, &r.13, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 15, if r.14 == 1 { "是" } else { "否" }, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 16, "", &cell_fmt).map_err(|e| e.to_string())?;  // 解决人
-            sheet.write_string_with_format(row_idx, 17, &r.15, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 18, &r.16, &cell_fmt).map_err(|e| e.to_string())?;
+            sheet.write_string_with_format(row_idx, 5, &r.rule_id, &cell_fmt).map_err(|e| e.to_string())?;
+            sheet.write_string_with_format(row_idx, 6, &r.severity.to_uppercase(), &cell_fmt).map_err(|e| e.to_string())?;
+            sheet.write_string_with_format(row_idx, 7, &r.file_path, &cell_fmt).map_err(|e| e.to_string())?;
+            sheet.write_number_with_format(row_idx, 8, r.start_line as f64, &cell_fmt).map_err(|e| e.to_string())?;
+            sheet.write_string_with_format(row_idx, 9, &r.author, &cell_fmt).map_err(|e| e.to_string())?;
+            sheet.write_string_with_format(row_idx, 10, &r.author_email, &cell_fmt).map_err(|e| e.to_string())?;
+            sheet.write_string_with_format(row_idx, 11, &r.commit_sha, &cell_fmt).map_err(|e| e.to_string())?;
+            sheet.write_string_with_format(row_idx, 12, &r.commit_date, &cell_fmt).map_err(|e| e.to_string())?;
+            sheet.write_string_with_format(row_idx, 13, &r.commit_msg, &cell_fmt).map_err(|e| e.to_string())?;
+            sheet.write_string_with_format(row_idx, 14, &r.secret, &cell_fmt).map_err(|e| e.to_string())?;
+            sheet.write_string_with_format(row_idx, 15, "", &cell_fmt).map_err(|e| e.to_string())?;
+            sheet.write_string_with_format(row_idx, 16, &resolver, &cell_fmt).map_err(|e| e.to_string())?;
+            sheet.write_string_with_format(row_idx, 17, &r.note, &cell_fmt).map_err(|e| e.to_string())?;
+            sheet.write_string_with_format(row_idx, 18, team_name, &cell_fmt).map_err(|e| e.to_string())?;
             row_idx += 1;
             seq += 1;
         }
 
-        // 2) 未分配的 finding（所属系统名匹配部门名，跨项目也包含在“未分配”区）
-        for r in unassigned_rows.iter() {
-            // maintainer拍板：“未分配的也单独导出” → 放在所属团队的“未分配”区
-            // 这里简单地按 sys_name == dept 包含，未匹配则跳过
-            if !r.13.contains(dept.as_str()) {
-                continue;
-            }
-            sheet.write_string_with_format(row_idx, 0, &seq.to_string(), &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 1, &r.1, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 2, &r.2, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 3, &r.3, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 4, "1", &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 5, &r.4, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 6, &r.5.to_uppercase(), &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 7, &r.6, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_number_with_format(row_idx, 8, r.7 as f64, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 9, "(未分配)", &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 10, "", &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 11, &r.8, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 12, &r.9, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 13, &r.10, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 14, &r.11, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 15, if r.12 == 1 { "是" } else { "否" }, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 16, "", &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 17, "", &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 18, &r.13, &cell_fmt).map_err(|e| e.to_string())?;
-            row_idx += 1;
-            seq += 1;
-        }
-
-        // 5. 保存
-        // maintainer拍板 Q2=C: 部门名含 "/" 时取前半部分作为文件名
-        let dept_part = dept.split('/').next().unwrap_or(dept.as_str()).trim();
-        let filename = format!("{}_{}.xlsx", dept_part, date_str);
+        let filename = format!("batch-{}-{}_{}.xlsx", batch_id, team_name, date_str);
         let full_path = format!("{}/{}", save_dir, filename);
         wb.save(&full_path).map_err(|e| e.to_string())?;
         output_paths.push(full_path);
@@ -1471,6 +1465,9 @@ pub fn run() {
             // Assignments
             list_team_members_with_email, assign_finding_cmd, batch_assign_findings_cmd,
             unassign_finding_cmd, get_assignment_cmd, export_assignments_xlsx,
+            // Team Default Assignees
+            list_team_defaults, get_team_default, upsert_team_default, delete_team_default,
+            batch_auto_assign,
             // Reports
             generate_report,
         ])

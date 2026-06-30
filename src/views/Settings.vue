@@ -42,15 +42,25 @@
         <n-button type="primary" size="small" @click="addEnvVar">添加</n-button>
       </n-space>
     </n-card>
+
+    <n-card title="团队默认成员配置" size="small">
+      <template #header-extra>
+        <n-button size="small" @click="loadTeamDefaults">
+          <template #icon><n-icon><RefreshOutline /></n-icon></template>重新加载
+        </n-button>
+      </template>
+
+      <n-data-table :single-line="false" :columns="teamDefaultColumns" :data="teamDefaults" size="small" />
+    </n-card>
   </n-space>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, h } from 'vue'
+import { ref, computed, onMounted, h } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import {
   NSpace, NCard, NForm, NFormItem, NInput, NInputNumber,
-  NSelect, NButton, NDataTable, NText, NIcon, useMessage,
+  NSelect, NButton, NDataTable, NText, NIcon, useMessage, NTag, NPopconfirm,
 } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import { SaveOutline, RefreshOutline } from '@vicons/ionicons5'
@@ -76,6 +86,88 @@ const newEnvKey = ref('')
 const newEnvValue = ref('')
 
 const SENSITIVE_KEYS = ['TOKEN', 'PASS', 'SECRET', 'KEY', 'PASSWORD']
+
+interface TeamDefaultRow {
+  team_name: string
+  assignee_id: number | null
+  assignee_name: string | null
+  assignee_email: string | null
+  note: string
+}
+
+const teamDefaults = ref<TeamDefaultRow[]>([])
+const allMembers = ref<{ id: number; nick_name: string; user_name: string; dept_name: string }[]>([])
+const editingTeam = ref<string | null>(null)
+const editingAssignee = ref<number | null>(null)
+
+const memberSelectOptions = computed(() => {
+  const groups: Record<string, Array<{ label: string; value: number }>> = {}
+  for (const m of allMembers.value) {
+    if (!groups[m.dept_name]) groups[m.dept_name] = []
+    groups[m.dept_name].push({ label: `${m.nick_name}（${m.user_name}）`, value: m.id })
+  }
+  return Object.entries(groups)
+    .sort(([a], [b]) => a.localeCompare(b, 'zh-CN'))
+    .map(([dept, members]) => ({ type: 'group' as const, label: dept, key: dept, children: members }))
+})
+
+const teamDefaultColumns: DataTableColumns<TeamDefaultRow> = [
+  { title: '团队', key: 'team_name', width: 180 },
+  {
+    title: '默认成员', key: 'assignee_name', width: 200,
+    render: (row) => {
+      if (editingTeam.value === row.team_name) {
+        return h(NSelect, {
+          value: editingAssignee.value,
+          options: memberSelectOptions.value,
+          filterable: true,
+          placeholder: '选择成员',
+          style: 'width: 180px',
+          onUpdateValue: (v: number) => { editingAssignee.value = v },
+        })
+      }
+      return row.assignee_name
+        ? h(NTag, { size: 'small', type: 'success' }, () => `${row.assignee_name} (${row.assignee_email || '-'})`)
+        : h(NTag, { size: 'small', type: 'error' }, () => '未配置')
+    },
+  },
+  { title: '备注', key: 'note', ellipsis: true },
+  {
+    title: '操作', key: 'actions', width: 160,
+    render: (row) => h(NSpace, { size: 4 }, () => {
+      const btns: any[] = []
+      if (editingTeam.value === row.team_name) {
+        btns.push(
+          h(NButton, {
+            size: 'tiny', type: 'primary', disabled: !editingAssignee.value,
+            onClick: () => saveTeamDefault(row.team_name),
+          }, () => '保存'),
+          h(NButton, {
+            size: 'tiny', onClick: () => { editingTeam.value = null; editingAssignee.value = null },
+          }, () => '取消'),
+        )
+      } else {
+        btns.push(
+          h(NButton, {
+            size: 'tiny', type: 'primary',
+            onClick: () => { editingTeam.value = row.team_name; editingAssignee.value = row.assignee_id },
+          }, () => '修改'),
+        )
+        if (row.assignee_id) {
+          btns.push(
+            h(NPopconfirm, {
+              onPositiveClick: () => removeTeamDefault(row.team_name),
+            }, {
+              trigger: () => h(NButton, { size: 'tiny', type: 'error' }, () => '删除'),
+              default: () => `确认删除「${row.team_name}」的默认成员配置？`,
+            }),
+          )
+        }
+      }
+      return btns
+    }),
+  },
+]
 
 const envColumns: DataTableColumns<any> = [
   { title: 'KEY', key: 'key', width: 180, render: (row) => h(NText, { code: true }, () => row.key) },
@@ -124,5 +216,58 @@ async function removeEnvVar(key: string) {
   await loadEnv()
 }
 
-onMounted(() => { fetchSettings(); loadEnv() })
+async function loadTeamDefaults() {
+  try {
+    const data: any[] = await invoke('list_team_defaults')
+    const knownTeams = ['Engineering', 'Engineering', 'Engineering', 'Engineering']
+    const existing = new Set(data.map((d: any) => d.team_name))
+    const rows: TeamDefaultRow[] = data.map((d: any) => ({
+      team_name: d.team_name,
+      assignee_id: d.assignee_id,
+      assignee_name: d.assignee_name,
+      assignee_email: d.assignee_email,
+      note: d.note || '',
+    }))
+    for (const t of knownTeams) {
+      if (!existing.has(t)) {
+        rows.push({ team_name: t, assignee_id: null, assignee_name: null, assignee_email: null, note: '' })
+      }
+    }
+    rows.sort((a, b) => knownTeams.indexOf(a.team_name) - knownTeams.indexOf(b.team_name))
+    teamDefaults.value = rows
+  } catch (e: any) {
+    msg.error(e.message || '加载团队默认配置失败')
+  }
+}
+
+async function loadMembers() {
+  try {
+    allMembers.value = await invoke('list_team_members_with_email')
+  } catch {}
+}
+
+async function saveTeamDefault(teamName: string) {
+  if (!editingAssignee.value) { msg.warning('请选择成员'); return }
+  try {
+    await invoke('upsert_team_default', { teamName, assigneeId: editingAssignee.value, note: '' })
+    msg.success(`已更新「${teamName}」默认成员`)
+    editingTeam.value = null
+    editingAssignee.value = null
+    await loadTeamDefaults()
+  } catch (e: any) {
+    msg.error(e.message || '保存失败')
+  }
+}
+
+async function removeTeamDefault(teamName: string) {
+  try {
+    await invoke('delete_team_default', { teamName })
+    msg.success(`已删除「${teamName}」默认成员`)
+    await loadTeamDefaults()
+  } catch (e: any) {
+    msg.error(e.message || '删除失败')
+  }
+}
+
+onMounted(() => { fetchSettings(); loadEnv(); loadTeamDefaults(); loadMembers() })
 </script>
