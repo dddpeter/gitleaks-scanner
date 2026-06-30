@@ -96,14 +96,27 @@ impl Database {
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_name TEXT NOT NULL,
                 nick_name TEXT NOT NULL,
-                dept_name TEXT NOT NULL
-            );"
+                dept_name TEXT NOT NULL,
+                email TEXT
+            );
+            CREATE TABLE IF NOT EXISTS assignments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                finding_id INTEGER NOT NULL UNIQUE,
+                assignee_id INTEGER NOT NULL,
+                assigned_by TEXT NOT NULL DEFAULT '',
+                assigned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                note TEXT,
+                FOREIGN KEY (finding_id) REFERENCES findings(id) ON DELETE CASCADE,
+                FOREIGN KEY (assignee_id) REFERENCES team_members(id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_assignments_assignee ON assignments(assignee_id);"
         ).map_err(|e| e.to_string())?;
 
         // Migrations: add columns introduced after initial schema.
         let migrations: Vec<(&str, &str, &str)> = vec![
             ("findings", "manual_team_name", "ALTER TABLE findings ADD COLUMN manual_team_name TEXT"),
             ("projects", "team_name", "ALTER TABLE projects ADD COLUMN team_name TEXT"),
+            ("team_members", "email", "ALTER TABLE team_members ADD COLUMN email TEXT"),
         ];
         for (table, col, sql) in migrations {
             let exists: i64 = conn
@@ -410,8 +423,12 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut sql = String::from(
             "SELECT f.*, p.sv_name as project_name, p.git_url as git_url, \
-             COALESCE(p.team_name, (SELECT tm.dept_name FROM team_members tm WHERE tm.user_name=f.author OR tm.nick_name=f.author LIMIT 1)) as team_name \
-             FROM findings f LEFT JOIN projects p ON f.project_id=p.id WHERE 1=1"
+             COALESCE(p.team_name, (SELECT tm.dept_name FROM team_members tm WHERE tm.user_name=f.author OR tm.nick_name=f.author LIMIT 1)) as team_name, \
+             a.assignee_id as assignee_id, tm_assignee.nick_name as assignee_name, COALESCE(tm_assignee.email,'') as assignee_email, \
+             COALESCE(a.assigned_at,'') as assigned_at, COALESCE(a.note,'') as assignment_note \
+             FROM findings f LEFT JOIN projects p ON f.project_id=p.id \
+             LEFT JOIN assignments a ON f.id=a.finding_id \
+             LEFT JOIN team_members tm_assignee ON a.assignee_id=tm_assignee.id WHERE 1=1"
         );
         let mut count_sql = String::from(
             "SELECT COUNT(*) FROM findings f WHERE 1=1"
@@ -515,6 +532,11 @@ impl Database {
                 "project_name": row.get::<_, Option<String>>(20)?,
                 "git_url": row.get::<_, Option<String>>(21)?,
                 "team_name": row.get::<_, Option<String>>(22)?,
+                "assignee_id": row.get::<_, Option<i64>>(23)?,
+                "assignee_name": row.get::<_, Option<String>>(24)?,
+                "assignee_email": row.get::<_, Option<String>>(25)?,
+                "assigned_at": row.get::<_, Option<String>>(26)?,
+                "assignment_note": row.get::<_, Option<String>>(27)?,
             }))
         }).map_err(|e| e.to_string())?
           .collect::<Result<Vec<_>, _>>()
@@ -691,6 +713,113 @@ impl Database {
         }
 
         Ok(count)
+    }
+
+    // ========== Assignments ==========
+
+    pub fn list_team_members_with_email(&self) -> Result<Vec<Value>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare(
+            "SELECT id, user_name, nick_name, dept_name, COALESCE(email, '') as email \
+             FROM team_members ORDER BY dept_name, id"
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], |row| {
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?,
+                "user_name": row.get::<_, String>(1)?,
+                "nick_name": row.get::<_, String>(2)?,
+                "dept_name": row.get::<_, String>(3)?,
+                "email": row.get::<_, String>(4)?,
+            }))
+        }).map_err(|e| e.to_string())?
+          .collect::<Result<Vec<_>, _>>()
+          .map_err(|e| e.to_string())?;
+        Ok(rows)
+    }
+
+    pub fn assign_finding(&self, finding_id: i64, assignee_id: i64, note: Option<&str>, assigned_by: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        // UPSERT: 重复分配则更新
+        let note_trimmed = note.unwrap_or("").chars().take(500).collect::<String>();
+        conn.execute(
+            "INSERT INTO assignments (finding_id, assignee_id, assigned_by, note) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(finding_id) DO UPDATE SET \
+             assignee_id=excluded.assignee_id, \
+             assigned_by=excluded.assigned_by, \
+             assigned_at=CURRENT_TIMESTAMP, \
+             note=excluded.note",
+            params![finding_id, assignee_id, assigned_by, note_trimmed],
+        ).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn batch_assign_findings(&self, finding_ids: Vec<i64>, assignee_id: i64, note: Option<&str>, assigned_by: &str, mode: &str) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut count = 0usize;
+        let note_trimmed = note.unwrap_or("").chars().take(500).collect::<String>();
+        for fid in finding_ids {
+            // mode: "overwrite" 覆盖; "skip" 跳过已分配; "unassigned" 仅处理未分配
+            if mode == "unassigned" {
+                let exists: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM assignments WHERE finding_id=?1)",
+                    params![fid], |r| r.get(0)
+                ).unwrap_or(false);
+                if exists { continue; }
+            }
+            // skip 模式不覆盖已有
+            if mode == "skip" {
+                let exists: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM assignments WHERE finding_id=?1)",
+                    params![fid], |r| r.get(0)
+                ).unwrap_or(false);
+                if exists { continue; }
+            }
+            // overwrite 模式（默认）：直接 UPSERT
+            conn.execute(
+                "INSERT INTO assignments (finding_id, assignee_id, assigned_by, note) \
+                 VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(finding_id) DO UPDATE SET \
+                 assignee_id=excluded.assignee_id, \
+                 assigned_by=excluded.assigned_by, \
+                 assigned_at=CURRENT_TIMESTAMP, \
+                 note=excluded.note",
+                params![fid, assignee_id, assigned_by, note_trimmed],
+            ).map_err(|e| e.to_string())?;
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    pub fn unassign_finding(&self, finding_id: i64) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM assignments WHERE finding_id=?1", params![finding_id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_assignment_for_finding(&self, finding_id: i64) -> Result<Option<Value>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare(
+            "SELECT a.assignee_id, tm.nick_name, COALESCE(tm.email, '') as email, \
+             a.assigned_by, a.assigned_at, COALESCE(a.note, '') as note \
+             FROM assignments a LEFT JOIN team_members tm ON a.assignee_id=tm.id \
+             WHERE a.finding_id=?1"
+        ).map_err(|e| e.to_string())?;
+        let mut rows = stmt.query_map(params![finding_id], |row| {
+            Ok(json!({
+                "assignee_id": row.get::<_, i64>(0)?,
+                "assignee_name": row.get::<_, String>(1)?,
+                "assignee_email": row.get::<_, String>(2)?,
+                "assigned_by": row.get::<_, String>(3)?,
+                "assigned_at": row.get::<_, String>(4)?,
+                "note": row.get::<_, String>(5)?,
+            }))
+        }).map_err(|e| e.to_string())?;
+        match rows.next() {
+            Some(r) => Ok(Some(r.map_err(|e| e.to_string())?)),
+            None => Ok(None),
+        }
     }
 
     // ========== Settings ==========

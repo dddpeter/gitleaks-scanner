@@ -27,3 +27,4 @@ tokio = { version = "1", features = ["process", "rt-multi-thread", "macros", "ti
 tauri-plugin-dialog = { version = "2.7.1", features = ["default"] }
 tauri-plugin-fs = "2.5.1"
 dirs = "5"
+rust_xlsxwriter = "0.79"

@@ -4,12 +4,28 @@
       <template #header-extra>
         <n-space>
           <n-button
+            type="primary"
+            size="small"
+            :disabled="!store.selectedRowKeys.length"
+            @click="openBatchAssignDialog"
+          >
+            批量分配 ({{ store.selectedRowKeys.length }})
+          </n-button>
+          <n-button
             type="error"
             size="small"
             :disabled="!store.selectedRowKeys.length"
             @click="handleBatchFP"
           >
             批量标记误报 ({{ store.selectedRowKeys.length }})
+          </n-button>
+          <n-button
+            type="success"
+            size="small"
+            @click="handleExportAssignments"
+            :loading="exporting"
+          >
+            导出分配报告
           </n-button>
           <n-button size="small" @click="store.loadFindings()">
             <template #icon><n-icon><RefreshOutline /></n-icon></template>刷新
@@ -160,6 +176,49 @@
         </n-space>
       </template>
     </n-modal>
+
+    <!-- 分配弹窗（单人/批量复用） -->
+    <n-modal v-model:show="showAssignDialog" preset="card" :title="assignDialogTitle" style="max-width: 600px">
+      <n-space vertical>
+        <div v-if="assignMode === 'single'">
+          选中的 finding：
+          <code>{{ assignTarget?.rule_id }} / {{ assignTarget?.file_path }}:{{ assignTarget?.start_line }}</code>
+        </div>
+        <div v-else>
+          已选中 <strong>{{ store.selectedRowKeys.length }}</strong> 条 finding，分配给：
+        </div>
+        <n-select
+          v-model:value="assignForm.assignee_id"
+          :options="memberOptions"
+          placeholder="选择负责人（按团队分组，可搜索）"
+          filterable
+          clearable
+        />
+        <n-input
+          v-model:value="assignForm.note"
+          type="textarea"
+          :placeholder="`备注（可选，最多 500 字）`"
+          :maxlength="500"
+          show-count
+        />
+        <div v-if="assignMode === 'batch' && store.selectedRowKeys.length > 0">
+          <n-text depth="3">冲突策略（已分配的 finding 如何处理）：</n-text>
+          <n-radio-group v-model:value="assignForm.mode" style="margin-top: 8px">
+            <n-space vertical>
+              <n-radio value="overwrite">覆盖：重新分配（推荐）</n-radio>
+              <n-radio value="skip">跳过：已分配的跳过</n-radio>
+              <n-radio value="unassigned">仅未分配：只处理未分配的</n-radio>
+            </n-space>
+          </n-radio-group>
+        </div>
+      </n-space>
+      <template #action>
+        <n-space>
+          <n-button @click="showAssignDialog = false">取消</n-button>
+          <n-button type="primary" :loading="assigning" @click="submitAssign">确认分配</n-button>
+        </n-space>
+      </template>
+    </n-modal>
   </n-space>
 </template>
 
@@ -169,7 +228,9 @@ import { useRoute } from 'vue-router'
 import {
   NCard, NSpace, NSelect, NInput, NDataTable, NModal,
   NDescriptions, NDescriptionsItem, NTag, NButton, NText, NIcon,
+  NRadio, NRadioGroup,
 } from 'naive-ui'
+import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { useFindingsStore, type Finding } from '../stores/findings'
 import SeverityBadge from '../components/SeverityBadge.vue'
 import { SEVERITY_COLORS } from '../components/severityColors'
@@ -231,6 +292,15 @@ const columns = [
   { title: 'Secret', key: 'secret', width: 160, ellipsis: { tooltip: true }, render: (row: Finding) => maskSecret(row.secret) },
   { title: '作者', key: 'author', width: 120, ellipsis: { tooltip: true } },
   { title: '团队', key: 'team_name', width: 150, ellipsis: { tooltip: true }, render: (row: any) => h(NTag, { size: 'small', bordered: false, type: row.team_name ? 'info' : 'default' }, { default: () => row.team_name || '-' }) },
+  { title: '分配人', key: 'assignee_name', width: 120, ellipsis: { tooltip: true }, render: (row: Finding) => row.assignee_name ? h(NTag, { size: 'small', bordered: false, type: 'success' }, { default: () => row.assignee_name }) : h(NText, { depth: 3 }, () => '未分配') },
+  { title: '操作', key: 'action', width: 200, fixed: 'right' as const, render: (row: Finding) => h(NSpace, { size: 4 }, () => [
+    row.assignee_id
+      ? h(NButton, { size: 'tiny', type: 'warning', onClick: () => openAssignDialog(row) }, { default: () => '改派' })
+      : h(NButton, { size: 'tiny', type: 'primary', onClick: () => openAssignDialog(row) }, { default: () => '分配' }),
+    row.assignee_id
+      ? h(NButton, { size: 'tiny', type: 'error', onClick: () => handleUnassign(row) }, { default: () => '取消' })
+      : null,
+  ].filter(Boolean) as any) },
   { title: '日期', key: 'commit_date', width: 170, render: (row: Finding) => fmtDate(row.commit_date) },
   { title: 'Commit', key: 'commit_sha', width: 100, ellipsis: { tooltip: true }, render: (row: Finding) => h(NTag, { size: 'small', bordered: false }, () => row.commit_sha?.slice(0, 8) || '') },
 ]
@@ -277,8 +347,111 @@ async function handleUpdateTeam(id: number, teamName: string | null) {
   }
 }
 
+// ============ Assignment UI ============
+const showAssignDialog = ref(false)
+const assignMode = ref<'single' | 'batch'>('single')
+const assignTarget = ref<Finding | null>(null)
+const assigning = ref(false)
+const exporting = ref(false)
+const assignForm = ref<{ assignee_id: number | null; note: string; mode: string }>({
+  assignee_id: null,
+  note: '',
+  mode: 'overwrite',
+})
+
+const assignDialogTitle = computed(() =>
+  assignMode.value === 'single'
+    ? (assignTarget.value?.assignee_id ? '改派泄露条目' : '分配泄露条目')
+    : `批量分配 ${store.selectedRowKeys.length} 条`
+)
+
+const memberOptions = computed(() => {
+  // 按部门分组，前端可选
+  const groups: Record<string, Array<{ label: string; value: number }>> = {}
+  for (const m of store.teamMembers) {
+    if (!groups[m.dept_name]) groups[m.dept_name] = []
+    groups[m.dept_name].push({ label: `${m.nick_name}（${m.user_name}）`, value: m.id })
+  }
+  return Object.entries(groups)
+    .sort(([a], [b]) => a.localeCompare(b, 'zh-CN'))
+    .map(([dept, members]) => ({ type: 'group', label: dept, key: dept, children: members }))
+})
+
+function openAssignDialog(row: Finding) {
+  assignMode.value = 'single'
+  assignTarget.value = row
+  assignForm.value = {
+    assignee_id: row.assignee_id || null,
+    note: row.assignment_note || '',
+    mode: 'overwrite',
+  }
+  showAssignDialog.value = true
+}
+
+function openBatchAssignDialog() {
+  if (!store.selectedRowKeys.length) return
+  assignMode.value = 'batch'
+  assignTarget.value = null
+  assignForm.value = { assignee_id: null, note: '', mode: 'overwrite' }
+  showAssignDialog.value = true
+}
+
+async function submitAssign() {
+  if (!assignForm.value.assignee_id) {
+    window.$message?.warning('请选择负责人')
+    return
+  }
+  assigning.value = true
+  try {
+    const assignedBy = ''  // 后端默认空，不接 LDAP 之前留空
+    if (assignMode.value === 'single' && assignTarget.value) {
+      await store.assignFinding(assignTarget.value.id, assignForm.value.assignee_id, assignForm.value.note, assignedBy)
+      window.$message?.success('已分配')
+    } else if (assignMode.value === 'batch') {
+      const count = await store.batchAssignFindings(
+        store.selectedRowKeys,
+        assignForm.value.assignee_id,
+        assignForm.value.note,
+        assignForm.value.mode,
+        assignedBy,
+      )
+      window.$message?.success(`已处理 ${count} 条`)
+      store.selectedRowKeys = []
+    }
+    showAssignDialog.value = false
+  } catch (e: any) {
+    window.$message?.error(e.message || '分配失败')
+  } finally {
+    assigning.value = false
+  }
+}
+
+async function handleUnassign(row: Finding) {
+  try {
+    await store.unassignFinding(row.id)
+    window.$message?.success('已取消分配')
+  } catch (e: any) {
+    window.$message?.error(e.message || '取消失败')
+  }
+}
+
+async function handleExportAssignments() {
+  exporting.value = true
+  try {
+    const dir = await openDialog({ directory: true, multiple: false, title: '选择导出目录' })
+    if (!dir) return
+    const paths = await store.exportAssignmentsXlsx(dir as string)
+    window.$message?.success(`已导出 ${paths.length} 个 xlsx 到 ${dir}`)
+  } catch (e: any) {
+    window.$message?.error(e.message || '导出失败')
+  } finally {
+    exporting.value = false
+  }
+}
+
 onMounted(() => {
   const batchId = route.query.batch ? Number(route.query.batch) : undefined
   store.loadFindings(batchId)
+  store.loadTeamMembers()  // 加载可选人员列表
 })
 </script>

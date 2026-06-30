@@ -26,6 +26,19 @@ export interface Finding {
   git_url: string
   team_name: string
   diff: string
+  assignee_id: number | null
+  assignee_name: string | null
+  assignee_email: string | null
+  assigned_at: string | null
+  assignment_note: string | null
+}
+
+export interface TeamMember {
+  id: number
+  user_name: string
+  nick_name: string
+  dept_name: string
+  email: string
 }
 
 export const useFindingsStore = defineStore('findings', () => {
@@ -130,6 +143,66 @@ export const useFindingsStore = defineStore('findings', () => {
     } catch { /* ignore */ }
   }
 
+  // ============ Assignments ============
+  const teamMembers = ref<TeamMember[]>([])
+
+  async function loadTeamMembers() {
+    try {
+      teamMembers.value = await invoke<TeamMember[]>('list_team_members_with_email')
+    } catch (e) {
+      console.error('loadTeamMembers failed:', e)
+    }
+  }
+
+  async function assignFinding(findingId: number, assigneeId: number, note: string, assignedBy: string) {
+    await invoke('assign_finding_cmd', { findingId, assigneeId, note, assignedBy })
+    const f = findings.value.find(f => f.id === findingId)
+    if (f) {
+      const m = teamMembers.value.find(m => m.id === assigneeId)
+      if (m) {
+        f.assignee_id = m.id
+        f.assignee_name = m.nick_name
+        f.assignee_email = m.email
+        f.assignment_note = note
+        f.assigned_at = new Date().toISOString().replace('T', ' ').slice(0, 19)
+      }
+    }
+  }
+
+  async function batchAssignFindings(findingIds: number[], assigneeId: number, note: string, mode: string, assignedBy: string) {
+    const count = await invoke<number>('batch_assign_findings_cmd', { findingIds, assigneeId, note, assignedBy, mode })
+    const m = teamMembers.value.find(m => m.id === assigneeId)
+    const assignedAt = new Date().toISOString().replace('T', ' ').slice(0, 19)
+    for (const id of findingIds) {
+      const f = findings.value.find(f => f.id === id)
+      if (f && m) {
+        if (mode === 'unassigned' && f.assignee_id) continue  // skip if already assigned
+        f.assignee_id = m.id
+        f.assignee_name = m.nick_name
+        f.assignee_email = m.email
+        f.assignment_note = note
+        f.assigned_at = assignedAt
+      }
+    }
+    return count
+  }
+
+  async function unassignFinding(findingId: number) {
+    await invoke('unassign_finding_cmd', { findingId })
+    const f = findings.value.find(f => f.id === findingId)
+    if (f) {
+      f.assignee_id = null
+      f.assignee_name = null
+      f.assignee_email = null
+      f.assignment_note = null
+      f.assigned_at = null
+    }
+  }
+
+  async function exportAssignmentsXlsx(saveDir: string): Promise<string[]> {
+    return await invoke<string[]>('export_assignments_xlsx', { saveDir })
+  }
+
   async function loadFindings(batchId?: number) {
     loading.value = true
     if (batchId) filterBatchId.value = batchId
@@ -197,5 +270,6 @@ export const useFindingsStore = defineStore('findings', () => {
     totalCount, filteredFindings, severityCounts, projectOptions, batchOptions,
     authorOptions, teamOptions,
     loadFindings, loadBatches, batchMarkFalsePositive, updateFindingStatus, updateFindingTeam,
+    teamMembers, loadTeamMembers, assignFinding, batchAssignFindings, unassignFinding, exportAssignmentsXlsx,
   }
 })
