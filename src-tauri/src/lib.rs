@@ -22,9 +22,14 @@ async fn get_projects(state: tauri::State<'_, AppState>) -> Result<Value, String
 }
 
 #[tauri::command]
-async fn add_project(state: tauri::State<'_, AppState>, sys_name: String, sv_name: String, git_url: String) -> Result<Value, String> {
-    let id = state.db.add_project(&sys_name, &sv_name, &git_url)?;
+async fn add_project(state: tauri::State<'_, AppState>, sys_name: String, sv_name: String, git_url: String, team_name: Option<String>) -> Result<Value, String> {
+    let id = state.db.add_project(&sys_name, &sv_name, &git_url, team_name.as_deref())?;
     Ok(json!({ "id": id }))
+}
+
+#[tauri::command]
+async fn update_project_team(state: tauri::State<'_, AppState>, id: i64, team_name: Option<String>) -> Result<(), String> {
+    state.db.update_project_team(id, team_name.as_deref())
 }
 
 #[tauri::command]
@@ -279,6 +284,30 @@ async fn retry_scan_batch(
     Ok(json!({ "batch_id": new_batch_id, "task_count": retry_count }))
 }
 
+async fn prune_workspace(max_keep: usize) {
+    let workspace = std::path::Path::new("/works/scan_workspace");
+    let mut entries = match tokio::fs::read_dir(workspace).await {
+        Ok(rd) => rd,
+        Err(_) => return,
+    };
+    let mut dirs: Vec<(std::path::PathBuf, std::time::SystemTime)> = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if let Ok(meta) = tokio::fs::metadata(&path).await {
+            if let Ok(mtime) = meta.modified() {
+                dirs.push((path, mtime));
+            }
+        }
+    }
+    dirs.sort_by(|a, b| b.1.cmp(&a.1));
+    for (path, _) in dirs.into_iter().skip(max_keep) {
+        let _ = tokio::fs::remove_dir_all(&path).await;
+    }
+}
+
 async fn run_single_scan(
     app: tauri::AppHandle,
     db: Arc<Database>,
@@ -323,6 +352,16 @@ async fn run_single_scan(
         let env_vars = config::read_env_file(&cfg.env_path).unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()));
         let token = env_vars["GITLAB_TOKEN"].as_str().unwrap_or("");
         let user = env_vars["GITLAB_USER"].as_str().unwrap_or("");
+
+        if token.is_empty() || user.is_empty() {
+            let msg = "未配置 GitLab 凭据 (GITLAB_USER/GITLAB_TOKEN)，请在设置页填写";
+            let _ = db.update_task(task_id, "failed", 0, 0, msg);
+            let _ = app.emit("scan-progress", json!({
+                "task_id": task_id, "project": &project_name,
+                "status": "failed", "message": msg, "count": 0,
+            }));
+            return Ok(());
+        }
 
         let auth_url = if !token.is_empty() && !user.is_empty() && git_url.starts_with("http") {
             if let Some(rest) = git_url.strip_prefix("http://") {
@@ -485,6 +524,7 @@ async fn run_single_scan(
             }));
         }
     }
+    prune_workspace(10).await;
     Ok(())
 }
 
@@ -560,6 +600,15 @@ async fn batch_mark_confirmed(
     state.db.batch_mark_confirmed(ids)
 }
 
+#[tauri::command]
+async fn update_finding_team(
+    state: tauri::State<'_, AppState>,
+    id: i64,
+    team_name: String,
+) -> Result<(), String> {
+    state.db.update_finding_team(id, &team_name)
+}
+
 // ========== FP Rules ==========
 
 #[tauri::command]
@@ -617,6 +666,28 @@ async fn reapply_fp_rules(state: tauri::State<'_, AppState>) -> Result<Value, St
 #[tauri::command]
 async fn get_dashboard_stats(state: tauri::State<'_, AppState>) -> Result<Value, String> {
     state.db.get_dashboard_stats()
+}
+
+#[tauri::command]
+async fn get_leak_trend(state: tauri::State<'_, AppState>, range: String) -> Result<Vec<Value>, String> {
+    state.db.get_leak_trend(&range)
+}
+
+#[tauri::command]
+async fn check_environment(state: tauri::State<'_, AppState>) -> Result<Value, String> {
+    let git_ok = tokio::process::Command::new("git").arg("--version").output().await
+        .map(|o| o.status.success()).unwrap_or(false);
+    let gitleaks_ok = tokio::process::Command::new("gitleaks").arg("version").output().await
+        .map(|o| o.status.success()).unwrap_or(false);
+    let cfg = state.db.get_config();
+    let token_set = config::read_env_file(&cfg.env_path).ok()
+        .map(|v| {
+            let t = v["GITLAB_TOKEN"].as_str().unwrap_or("");
+            let u = v["GITLAB_USER"].as_str().unwrap_or("");
+            !t.is_empty() && !u.is_empty()
+        })
+        .unwrap_or(false);
+    Ok(json!({ "git": git_ok, "gitleaks": gitleaks_ok, "token_set": token_set, "config_dir": config::app_home() }))
 }
 
 #[tauri::command]
@@ -1080,6 +1151,26 @@ async fn generate_report(
 }
 
 pub fn run() {
+    let home = config::app_home();
+    let _ = std::fs::create_dir_all(&home);
+    let _ = std::fs::create_dir_all(format!("{}/workspace", home));
+    let _ = std::fs::create_dir_all(format!("{}/reports", home));
+
+    let new_db = format!("{}/scanner_app.db", home);
+    let old_db = "/works/scan_workspace/scanner_app.db";
+    if !std::path::Path::new(&new_db).exists() && std::path::Path::new(old_db).exists() {
+        let _ = std::fs::copy(old_db, &new_db);
+    }
+    let new_env = format!("{}/.env", home);
+    let old_env = "/works/scan_workspace/.env";
+    if !std::path::Path::new(&new_env).exists() {
+        if std::path::Path::new(old_env).exists() {
+            let _ = std::fs::copy(old_env, &new_env);
+        } else {
+            let _ = std::fs::write(&new_env, "# GitLab 凭据\n# GITLAB_USER=your_user\n# GITLAB_TOKEN=your_token\n");
+        }
+    }
+
     let cfg = config::AppConfig::default();
     let db = Database::new(&cfg.db_path).expect("Failed to open database");
     db.seed_team_members().expect("Failed to seed team members");
@@ -1094,17 +1185,18 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             // Projects
-            get_projects, add_project, import_projects_csv, import_projects_db, toggle_project,
+            get_projects, add_project, import_projects_csv, import_projects_db, toggle_project, update_project_team,
             // Scan
             start_scan, cancel_scan, get_scan_batches, get_batch_tasks, retry_scan_batch,
             // Findings
             get_findings, get_rule_options, batch_mark_fp, batch_mark_confirmed,
-            update_finding_status,
+            update_finding_status, update_finding_team,
             // FP Rules
             get_fp_rules, add_fp_rule, delete_fp_rule, toggle_fp_rule, test_fp_rule, reapply_fp_rules,
             // Dashboard & History
-            get_dashboard_stats, get_history_comparison, get_history_drilldown,
+            get_dashboard_stats, get_leak_trend, get_history_comparison, get_history_drilldown,
             // Settings
+            check_environment,
             get_settings, save_settings, load_env_file, save_env_var, delete_env_var,
             // Team Members
             get_all_teams, get_team_by_author, cleanup_no_author,

@@ -20,12 +20,13 @@ impl Database {
     fn init_tables(&self) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS projects (
+            "            CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY,
                 sys_name TEXT NOT NULL,
                 sv_name TEXT NOT NULL,
                 git_url TEXT NOT NULL UNIQUE,
-                is_enabled INTEGER DEFAULT 1
+                is_enabled INTEGER DEFAULT 1,
+                team_name TEXT
             );
             CREATE TABLE IF NOT EXISTS scan_batches (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -70,7 +71,8 @@ impl Database {
                 is_false_positive INTEGER DEFAULT 0,
                 fp_rule TEXT,
                 reviewed INTEGER DEFAULT 0,
-                created_at TEXT DEFAULT (datetime('now'))
+                created_at TEXT DEFAULT (datetime('now')),
+                manual_team_name TEXT
             );
             CREATE TABLE IF NOT EXISTS fp_rules (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -97,6 +99,24 @@ impl Database {
                 dept_name TEXT NOT NULL
             );"
         ).map_err(|e| e.to_string())?;
+
+        // Migrations: add columns introduced after initial schema.
+        let migrations: Vec<(&str, &str, &str)> = vec![
+            ("findings", "manual_team_name", "ALTER TABLE findings ADD COLUMN manual_team_name TEXT"),
+            ("projects", "team_name", "ALTER TABLE projects ADD COLUMN team_name TEXT"),
+        ];
+        for (table, col, sql) in migrations {
+            let exists: i64 = conn
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM pragma_table_info('{}') WHERE name='{}'", table, col),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if exists == 0 {
+                conn.execute(sql, []).map_err(|e| e.to_string())?;
+            }
+        }
 
         // Seed built-in FP rules
         let count: i64 = conn
@@ -125,7 +145,7 @@ impl Database {
 
     pub fn get_projects(&self) -> Result<Vec<Value>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let mut stmt = conn.prepare("SELECT id, sys_name, sv_name, git_url, is_enabled FROM projects ORDER BY id").map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare("SELECT id, sys_name, sv_name, git_url, is_enabled, team_name FROM projects ORDER BY id").map_err(|e| e.to_string())?;
         let rows = stmt.query_map([], |row| {
             Ok(json!({
                 "id": row.get::<_, i64>(0)?,
@@ -133,6 +153,7 @@ impl Database {
                 "sv_name": row.get::<_, String>(2)?,
                 "git_url": row.get::<_, String>(3)?,
                 "is_enabled": row.get::<_, i64>(4)?,
+                "team_name": row.get::<_, Option<String>>(5)?,
             }))
         }).map_err(|e| e.to_string())?
           .collect::<Result<Vec<_>, _>>()
@@ -140,11 +161,18 @@ impl Database {
         Ok(rows)
     }
 
-    pub fn add_project(&self, sys_name: &str, sv_name: &str, git_url: &str) -> Result<i64, String> {
+    pub fn add_project(&self, sys_name: &str, sv_name: &str, git_url: &str, team_name: Option<&str>) -> Result<i64, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute("INSERT OR IGNORE INTO projects (sys_name, sv_name, git_url) VALUES (?1, ?2, ?3)",
-            params![sys_name, sv_name, git_url]).map_err(|e| e.to_string())?;
+        conn.execute("INSERT OR IGNORE INTO projects (sys_name, sv_name, git_url, team_name) VALUES (?1, ?2, ?3, ?4)",
+            params![sys_name, sv_name, git_url, team_name]).map_err(|e| e.to_string())?;
         Ok(conn.last_insert_rowid())
+    }
+
+    pub fn update_project_team(&self, id: i64, team_name: Option<&str>) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("UPDATE projects SET team_name=?1 WHERE id=?2", params![team_name, id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn import_projects_csv(&self, csv_content: &str) -> Result<i64, String> {
@@ -273,9 +301,33 @@ impl Database {
     pub fn insert_findings(&self, batch_id: i64, task_id: i64, project_id: i64, findings: &[Value], fp_rules: &[Value]) -> Result<i64, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut inserted = 0i64;
+
+        let history: std::collections::HashMap<(String, String, i64), (i64, String, i64)> = {
+            let mut h = std::collections::HashMap::new();
+            let mut hist_stmt = conn.prepare(
+                "SELECT rule_id, file_path, start_line, is_false_positive, fp_rule, reviewed \
+                 FROM findings WHERE project_id=?1 AND (is_false_positive=1 OR reviewed=1) ORDER BY id DESC"
+            ).map_err(|e| e.to_string())?;
+            let rows = hist_stmt.query_map(params![project_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            }).map_err(|e| e.to_string())?;
+            for r in rows {
+                let (rule_id, file_path, start_line, is_fp, fp_rule, reviewed) = r.map_err(|e| e.to_string())?;
+                h.entry((rule_id, file_path, start_line)).or_insert((is_fp, fp_rule, reviewed));
+            }
+            h
+        };
+
         let mut stmt = conn.prepare(
-            "INSERT INTO findings (task_id, project_id, batch_id, rule_id, severity, file_path, start_line, end_line, secret, author, commit_sha, commit_date, commit_msg, entropy, is_false_positive, fp_rule)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
+            "INSERT INTO findings (task_id, project_id, batch_id, rule_id, severity, file_path, start_line, end_line, secret, author, commit_sha, commit_date, commit_msg, entropy, is_false_positive, fp_rule, reviewed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"
         ).map_err(|e| e.to_string())?;
 
         // Pre-compile enabled FP rule regexes
@@ -296,6 +348,7 @@ impl Database {
             let file_path = f["File"].as_str().unwrap_or("");
             let secret = f["Secret"].as_str().unwrap_or("");
             let commit_msg = f["Message"].as_str().unwrap_or("");
+            let start_line = f["StartLine"].as_i64().unwrap_or(0);
 
             // Apply FP rules via regex
             let mut is_fp = 0i64;
@@ -309,12 +362,22 @@ impl Database {
                 }
             }
 
+            let mut reviewed = 0i64;
+            if let Some(&(h_is_fp, _, h_reviewed)) = history.get(&(rule_id.to_string(), file_path.to_string(), start_line)) {
+                if h_is_fp == 1 {
+                    continue;
+                }
+                if h_reviewed == 1 {
+                    reviewed = 1;
+                }
+            }
+
             stmt.execute(params![
                 task_id, project_id, batch_id,
                 rule_id,
                 severity,
                 file_path,
-                f["StartLine"].as_i64().unwrap_or(0),
+                start_line,
                 f["EndLine"].as_i64().unwrap_or(0),
                 secret,
                 f["Author"].as_str().unwrap_or(""),
@@ -324,6 +387,7 @@ impl Database {
                 f["Entropy"].as_f64().unwrap_or(0.0),
                 is_fp,
                 fp_rule_name,
+                reviewed,
             ]).map_err(|e| e.to_string())?;
             inserted += 1;
         }
@@ -346,7 +410,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut sql = String::from(
             "SELECT f.*, p.sv_name as project_name, p.git_url as git_url, \
-             (SELECT tm.dept_name FROM team_members tm WHERE tm.user_name=f.author OR tm.nick_name=f.author LIMIT 1) as team_name \
+             COALESCE(p.team_name, (SELECT tm.dept_name FROM team_members tm WHERE tm.user_name=f.author OR tm.nick_name=f.author LIMIT 1)) as team_name \
              FROM findings f LEFT JOIN projects p ON f.project_id=p.id WHERE 1=1"
         );
         let mut count_sql = String::from(
@@ -447,9 +511,10 @@ impl Database {
                 "fp_rule": row.get::<_, String>(16)?,
                 "reviewed": row.get::<_, i64>(17)?,
                 "created_at": row.get::<_, String>(18)?,
-                "project_name": row.get::<_, Option<String>>(19)?,
-                "git_url": row.get::<_, Option<String>>(20)?,
-                "team_name": row.get::<_, Option<String>>(21)?,
+                "manual_team_name": row.get::<_, Option<String>>(19)?,
+                "project_name": row.get::<_, Option<String>>(20)?,
+                "git_url": row.get::<_, Option<String>>(21)?,
+                "team_name": row.get::<_, Option<String>>(22)?,
             }))
         }).map_err(|e| e.to_string())?
           .collect::<Result<Vec<_>, _>>()
@@ -497,6 +562,21 @@ impl Database {
             "UPDATE findings SET reviewed=?1, is_false_positive=?2 WHERE id=?3",
             params![reviewed, is_fp, id],
         ).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn update_finding_team(&self, finding_id: i64, team_name: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let project_id: i64 = conn
+            .query_row("SELECT project_id FROM findings WHERE id=?1", params![finding_id], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if team_name.is_empty() {
+            conn.execute("UPDATE projects SET team_name=NULL WHERE id=?1", params![project_id])
+                .map_err(|e| e.to_string())?;
+        } else {
+            conn.execute("UPDATE projects SET team_name=?1 WHERE id=?2", params![team_name, project_id])
+                .map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 
@@ -660,22 +740,6 @@ impl Database {
         ).unwrap_or(0);
         let clean_projects = total_projects - projects_with_leaks;
 
-        // Batches for trend
-        let mut batches_stmt = conn.prepare(
-            "SELECT b.id, b.batch_name, b.created_at, COUNT(f.id) as leak_count, SUM(CASE WHEN f.is_false_positive=0 THEN 1 ELSE 0 END) as valid_count \
-             FROM scan_batches b LEFT JOIN findings f ON b.id=f.batch_id \
-             GROUP BY b.id ORDER BY b.id DESC LIMIT 20"
-        ).map_err(|e| e.to_string())?;
-        let batches: Vec<Value> = batches_stmt.query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "batch_name": row.get::<_, String>(1)?,
-                "created_at": row.get::<_, Option<String>>(2)?,
-                "leak_count": row.get::<_, i64>(3)?,
-                "valid_count": row.get::<_, i64>(4)?,
-            }))
-        }).map_err(|e| e.to_string())?.flatten().collect();
-
         // Rule distribution
         let mut rule_stmt = conn.prepare(
             "SELECT rule_id, COUNT(*) as count FROM findings WHERE is_false_positive=0 GROUP BY rule_id ORDER BY count DESC LIMIT 10"
@@ -707,11 +771,50 @@ impl Database {
             "fp_count": fp_count,
             "clean_projects": clean_projects,
             "total_batches": total_batches,
-            "batches": batches,
             "rule_distribution": rule_dist,
             "severity_distribution": sev_dist,
             "system_distribution": sys_dist,
         }))
+    }
+
+    // ========== Leak Trend ==========
+
+    pub fn get_leak_trend(&self, range: &str) -> Result<Vec<Value>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let offset = match range {
+            "7d" => "-7 days",
+            "1y" => "-1 year",
+            _ => "-30 days",
+        };
+        let mut stmt = conn.prepare(
+            "WITH RECURSIVE dates(d) AS ( \
+                SELECT date('now', ?1) UNION ALL \
+                SELECT date(d, '+1 day') FROM dates WHERE d < date('now') \
+             ), daily AS ( \
+                SELECT date(created_at) as dd, \
+                 SUM(CASE WHEN is_false_positive=0 THEN 1 ELSE 0 END) as inc_leaked, \
+                 SUM(CASE WHEN is_false_positive=0 AND reviewed=1 THEN 1 ELSE 0 END) as inc_resolved, \
+                 SUM(CASE WHEN is_false_positive=0 AND reviewed=0 THEN 1 ELSE 0 END) as inc_unresolved, \
+                 SUM(CASE WHEN is_false_positive=1 THEN 1 ELSE 0 END) as inc_fp \
+             FROM findings GROUP BY date(created_at) \
+             ) \
+             SELECT dates.d as date, \
+              COALESCE(SUM(daily.inc_leaked) OVER (ORDER BY dates.d), 0) as leaked, \
+              COALESCE(SUM(daily.inc_resolved) OVER (ORDER BY dates.d), 0) as resolved, \
+              COALESCE(SUM(daily.inc_unresolved) OVER (ORDER BY dates.d), 0) as unresolved, \
+              COALESCE(SUM(daily.inc_fp) OVER (ORDER BY dates.d), 0) as fp \
+             FROM dates LEFT JOIN daily ON daily.dd = dates.d ORDER BY dates.d"
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(params![offset], |row| {
+            Ok(json!({
+                "date": row.get::<_, String>(0)?,
+                "leaked": row.get::<_, i64>(1)?,
+                "resolved": row.get::<_, i64>(2)?,
+                "unresolved": row.get::<_, i64>(3)?,
+                "fp": row.get::<_, i64>(4)?,
+            }))
+        }).map_err(|e| e.to_string())?.flatten().collect();
+        Ok(rows)
     }
 
     // ========== History Comparison ==========
@@ -858,7 +961,10 @@ impl Database {
             ("ydwf_gaoweixing","Demo Member","Engineering"),("gaoweihang","Demo Member","Engineering"),
             ("weibingbing","Demo Member","Engineering"),("huangyupeng","Demo Member","Engineering"),
             ("huangzijun","Demo Member","Engineering"),("qisheng","Demo Member","Engineering"),
-            ("ydwf_gongguoqing","Demo Member","Engineering"),("wangcan","Demo Member","Engineering"),
+            ("ydwf_gongguoqing","Demo Member","Engineering"),
+            ("tengtailiu","Demo Member","Engineering"),("xzq","xzq","Engineering"),
+            ("liyang","Demo Member","Engineering"),("duanhj","duanhj","Engineering"),
+            ("肖泽泉","肖泽泉","Engineering"),
         ];
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         for (user_name, nick_name, dept_name) in members {

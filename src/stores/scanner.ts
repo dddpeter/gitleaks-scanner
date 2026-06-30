@@ -30,6 +30,12 @@ export interface ProjectInfo {
   is_enabled: number
 }
 
+function nowStamp(): string {
+  const d = new Date()
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())} ${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
+}
+
 export const useScannerStore = defineStore('scanner', () => {
   const isScanning = ref(false)
   const batches = ref<ScanBatch[]>([])
@@ -75,7 +81,7 @@ export const useScannerStore = defineStore('scanner', () => {
     tasks.value = []
     logs.value = []
 
-    const name = batchName.value || `${scanMode.value === 'full' ? '全量' : '快速'}扫描 ${new Date().toLocaleString('zh-CN', { hour12: false })}`
+    const name = batchName.value || `${scanMode.value === 'full' ? '全量' : '快速'}扫描 ${nowStamp()}`
 
     try {
       const result = await invoke<{ batch_id: number; task_count: number }>('start_scan', {
@@ -101,7 +107,7 @@ export const useScannerStore = defineStore('scanner', () => {
     tasks.value = []
     logs.value = []
 
-    const name = batchName.value || `${project.sv_name} ${new Date().toLocaleString('zh-CN', { hour12: false })}`
+    const name = batchName.value || `${project.sv_name} ${nowStamp()}`
     try {
       const result = await invoke<{ batch_id: number; task_count: number }>('start_scan', {
         mode: scanMode.value,
@@ -127,7 +133,7 @@ export const useScannerStore = defineStore('scanner', () => {
     tasks.value = []
     logs.value = []
 
-    const name = batchName.value || `指定扫描 ${projects.length} 个项目 ${new Date().toLocaleString('zh-CN', { hour12: false })}`
+    const name = batchName.value || `指定扫描 ${projects.length} 个项目 ${nowStamp()}`
     try {
       const projectKeys = projects.map(p => p.sv_name).join(',')
       const result = await invoke<{ batch_id: number; task_count: number }>('start_scan', {

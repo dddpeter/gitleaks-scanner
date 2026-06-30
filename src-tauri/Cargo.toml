@@ -26,3 +26,4 @@ chrono = { version = "0.4", features = ["serde"] }
 tokio = { version = "1", features = ["process", "rt-multi-thread", "macros", "time"] }
 tauri-plugin-dialog = { version = "2.7.1", features = ["default"] }
 tauri-plugin-fs = "2.5.1"
+dirs = "5"

@@ -1,3 +1,6 @@
+// 必须在 createApp 之前 import，让 ResizeObserver polyfill 覆盖 Naive UI 之前生效
+// 解决 "ResizeObserver loop completed with undelivered notifications" 警告
+import './utils/resizeObserverPolyfill'
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import router from './router'

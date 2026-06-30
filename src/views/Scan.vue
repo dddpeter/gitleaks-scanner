@@ -120,7 +120,7 @@
             <n-tag size="small" :bordered="false">{{ scanner.filteredScanProjects.length }} 个</n-tag>
           </n-space>
         </template>
-        <n-data-table
+        <n-data-table :single-line="false"
           :columns="previewColumns"
           :data="scanner.filteredScanProjects"
           :row-key="(row: any) => row.id"
@@ -128,6 +128,8 @@
           :max-height="200"
           virtual-scroll
           :pagination="{ pageSize: 10 }"
+          :row-props="previewRowProps"
+          :row-class-name="previewRowClass"
         />
       </n-collapse-item>
     </n-collapse>
@@ -209,7 +211,7 @@
             <n-tag size="small" :bordered="false" round>{{ scanner.tasks.length }}</n-tag>
           </n-space>
         </template>
-        <n-data-table
+        <n-data-table :single-line="false"
           :columns="taskColumns"
           :data="scanner.tasks"
           :row-key="(row: any) => row.id"
@@ -232,7 +234,7 @@
           <template #icon><n-icon><RefreshOutline /></n-icon></template>
         </n-button>
       </template>
-      <n-data-table
+      <n-data-table :single-line="false"
         :columns="batchColumns"
         :data="scanner.batches"
         :row-key="(row: any) => row.id"
@@ -310,6 +312,24 @@ const previewColumns: DataTableColumns<any> = [
   { title: '系统名', key: 'sys_name', width: 150, ellipsis: true },
   { title: 'Git URL', key: 'git_url', ellipsis: { tooltip: true } },
 ]
+
+// 点行 → 同步到上面“指定项目”n-select（2026-06-30，累加多选）
+const previewRowProps = (row: any) => ({
+  style: 'cursor: pointer;',
+  onClick: () => {
+    const idx = selectedProjectIds.value.indexOf(row.id)
+    if (idx >= 0) {
+      // 已选中 → 取消
+      selectedProjectIds.value = selectedProjectIds.value.filter(id => id !== row.id)
+    } else {
+      // 未选中 → 累加
+      selectedProjectIds.value = [...selectedProjectIds.value, row.id]
+    }
+  },
+})
+// 选中行高亮（与 selectedProjectIds 联动）
+const previewRowClass = (row: any) =>
+  selectedProjectIds.value.includes(row.id) ? 'preview-row-selected' : ''
 
 const taskColumns: DataTableColumns<any> = [
   { title: 'ID', key: 'id', width: 60, align: 'right' as const },

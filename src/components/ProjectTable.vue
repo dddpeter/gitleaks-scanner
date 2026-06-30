@@ -1,5 +1,5 @@
 <template>
-  <n-data-table
+  <n-data-table :single-line="false"
     :columns="columns"
     :data="projects"
     :row-key="(row: Project) => row.id"

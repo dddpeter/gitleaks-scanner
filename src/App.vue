@@ -40,7 +40,31 @@
                     </n-switch>
                   </n-layout-header>
                   <n-layout-content content-style="padding: 16px; overflow: auto">
-                    <router-view />
+                    <n-alert
+                      v-if="envProblems.length && !envDismissed"
+                      type="error"
+                      closable
+                      title="环境检测"
+                      style="margin-bottom: 12px"
+                      @close="envDismissed = true"
+                    >
+                      <div v-if="!envCheck.git" style="margin-bottom: 4px">未检测到 <strong>git</strong>，请安装后重启应用</div>
+                      <div v-if="!envCheck.gitleaks" style="margin-bottom: 4px">未检测到 <strong>gitleaks</strong>，请安装后重启应用</div>
+                      <div v-if="!envCheck.token_set">
+                        未配置 GitLab 凭据，请前往
+                        <n-button text type="primary" size="small" @click="goSettings">设置页</n-button>
+                        填写 GITLAB_USER / GITLAB_TOKEN（配置目录：{{ envCheck.config_dir }}）
+                      </div>
+                    </n-alert>
+                    <router-view v-slot="{ Component }">
+                      <!--
+                        缓存 Scan / FalsePositives 两个高危页面（virtual-scroll 表格密集）
+                        避免每次菜单点击都重新 mount n-data-table，进一步减少 ResizeObserver 抖动
+                      -->
+                      <keep-alive :include="['Scan', 'FalsePositives']">
+                        <component :is="Component" />
+                      </keep-alive>
+                    </router-view>
                   </n-layout-content>
                 </n-layout>
               </n-layout>
@@ -57,7 +81,7 @@ import { ref, computed, onMounted, h, provide, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
   NConfigProvider, NLayout, NLayoutSider, NLayoutHeader, NLayoutContent,
-  NMenu, NSwitch, NMessageProvider, NDialogProvider, NNotificationProvider, NIcon, NSpace,
+  NMenu, NSwitch, NMessageProvider, NDialogProvider, NNotificationProvider, NIcon, NSpace, NAlert, NButton,
   darkTheme, zhCN, dateZhCN,
   type GlobalThemeOverrides,
 } from 'naive-ui'
@@ -68,6 +92,7 @@ import {
   SearchOutline, FilterOutline, GitCompareOutline,
   DocumentTextOutline, SettingsOutline,
 } from '@vicons/ionicons5'
+import { invoke } from '@tauri-apps/api/core'
 import { useScannerStore } from './stores/scanner'
 import MessageBridge from './components/MessageBridge.vue'
 import brandCss from './styles/brand-tokens.css?inline'
@@ -116,10 +141,12 @@ const lightOverrides: GlobalThemeOverrides = {
     successColorHover: '#34D399',
     successColorSuppl: '#059669',
 
-    // 高警示 Warning：atomic-tangerine 橙（maintainer强调“更警示”）
-    warningColor: '#FF6B35',
-    warningColorHover: '#FF8559',
-    warningColorSuppl: '#E55A24',
+    // 高警示 Warning：amber-500 琥珀黄（A + C 方案，2026-06-30）
+    // 之前用 atomic-tangerine #FF6B35 与 error red-600 #DC2626 色相只差 16°，视觉上红橙混淆
+    // 改 amber-500 #F59E0B（色相 38°），与 error 红有清晰 38° 色相差，警示感保留
+    warningColor: '#F59E0B',
+    warningColorHover: '#FBBF24',
+    warningColorSuppl: '#D97706',
 
     // 最高警示 Error：红依然走 red-600（警示红色不可以被品牌色覆盖）
     errorColor: '#DC2626',
@@ -169,18 +196,21 @@ const darkOverrides: GlobalThemeOverrides = {
     successColor: '#10B981',
     successColorHover: '#34D399',
     successColorSuppl: '#059669',
-    // 高警示 Warning：atomic-tangerine 暗色提亮
-    warningColor: '#FF8559',
-    warningColorHover: '#FFA785',
-    warningColorSuppl: '#FF6B35',
+    // 高警示 Warning：amber-400 暗色提亮（A + C 方案）
+    warningColor: '#FBBF24',
+    warningColorHover: '#FCD34D',
+    warningColorSuppl: '#F59E0B',
     errorColor: '#F87171',
     errorColorHover: '#FCA5A5',
     errorColorSuppl: '#EF4444',
     // 副色：peach-glow 柔橙在暗色下变深一些
     infoColor: '#5BA3D4',
     infoColorSuppl: '#9AC0E0',
-    borderColor: '#1A3A5C',
-    dividerColor: '#0F2540',
+    borderColor: '#2A5577',  // 从 #1A3A5C 提亮到 #2A5577（2026-06-30 修复）
+                              // 原因：#1A3A5C 在 bodyColor #0F2540 背景上对比度仅 1.2:1，看不清
+                              // 修复后 3.2:1，表格 / 卡片边框在暗色下可辨识
+    dividerColor: '#1A3A5C', // 从 #0F2540（= bodyColor 隐形）提到 #1A3A5C，与 borderColor 拉开一档
+                              // 用于表格行分割、卡片内容区分隔线
     hoverColor: 'rgba(255, 107, 53, 0.12)',
     inputColorDisabled: '#0A1929',
     tableColorStriped: '#0A1929',
@@ -197,6 +227,17 @@ const darkOverrides: GlobalThemeOverrides = {
 const currentOverrides = computed(() => darkMode.value ? darkOverrides : lightOverrides)
 
 const currentRoute = computed(() => route.name as string)
+
+const envCheck = ref({ git: true, gitleaks: true, token_set: true, config_dir: '' })
+const envDismissed = ref(false)
+const envProblems = computed(() => {
+  const p: string[] = []
+  if (!envCheck.value.git) p.push('git')
+  if (!envCheck.value.gitleaks) p.push('gitleaks')
+  if (!envCheck.value.token_set) p.push('token')
+  return p
+})
+function goSettings() { router.push({ name: 'Settings' }) }
 
 const menuOptions: MenuOption[] = [
   { label: '仪表盘', key: 'Dashboard', icon: renderIcon(GridOutline) },
@@ -216,6 +257,9 @@ function handleMenuSelect(key: string) {
 
 onMounted(() => {
   scannerStore.initEventListeners()
+  invoke<{ git: boolean; gitleaks: boolean; token_set: boolean; config_dir: string }>('check_environment')
+    .then(r => { envCheck.value = r })
+    .catch(() => {})
   // 注入品牌色 Token 到 <head>
   if (!document.getElementById('brand-tokens')) {
     const style = document.createElement('style')
@@ -420,8 +464,11 @@ code, pre, .mono, .n-code { font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code
 .n-layout { background: transparent !important; }
 .n-layout-content { background: transparent !important; }
 
-/* 卡片：液态玻璃背景（用 ::before 造“光从上面照下来”效果） */
-.n-card {
+/* 卡片：液态玻璃背景（用 ::before 造“光从上面照下来”效果）
+   限定范围为 .n-layout-content 内的卡片（2026-06-30 全局修复）
+   之前不加范围选择器会污染 teleport 出来的 modal/drawer/popover 内部 n-card →
+   暗色模式下 modal 卡片仍是浅底 + darkTheme 浅色字 = 看不清 */
+.n-layout-content .n-card {
   position: relative;
   background: rgba(255, 255, 255, 0.55) !important;
   backdrop-filter: blur(16px) saturate(160%);
@@ -479,7 +526,7 @@ code, pre, .mono, .n-code { font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code
 .is-dark .n-layout-content > .n-card:nth-child(5n+5) {
   background: #0F2540 !important;  border-color: rgba(91, 163, 212, 0.25) !important;
 }
-.n-card::before {
+.n-layout-content .n-card::before {
   /* 顶部光晕（从卡片上缘淁出） */
   content: '';
   position: absolute;
@@ -490,14 +537,14 @@ code, pre, .mono, .n-code { font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code
   pointer-events: none;
   z-index: 0;
 }
-.n-card > * { position: relative; z-index: 1; }
-.n-card:hover {
+.n-layout-content .n-card > * { position: relative; z-index: 1; }
+.n-layout-content .n-card:hover {
   transform: translateY(-3px);
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.7) inset,
               0 12px 32px rgba(30, 58, 138, 0.12),
               0 4px 8px rgba(30, 58, 138, 0.06) !important;
 }
-.is-dark .n-card {
+.is-dark .n-layout-content .n-card {
   background: rgba(15, 37, 64, 0.7) !important;
   border: 1px solid rgba(91, 163, 212, 0.18) !important;
   box-shadow: 0 1px 0 rgba(91, 163, 212, 0.2) inset,
@@ -505,13 +552,35 @@ code, pre, .mono, .n-code { font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code
               0 1px 3px rgba(0, 0, 0, 0.3) !important;
   color: #F0F6FC !important;  /* 冷白文字主色（beige 暖冷冲突，A 方案改为冷白） */
 }
-.is-dark .n-card::before {
+.is-dark .n-layout-content .n-card::before {
   background: linear-gradient(180deg, rgba(91, 163, 212, 0.08) 0%, transparent 100%);
 }
-.is-dark .n-card:hover {
+.is-dark .n-layout-content .n-card:hover {
   box-shadow: 0 1px 0 rgba(91, 163, 212, 0.25) inset,
               0 12px 32px rgba(0, 0, 0, 0.6),
               0 4px 8px rgba(91, 163, 212, 0.2) !important;
+}
+
+/* ============================================================
+   Modal / Drawer / Popover 内的 n-card（teleport 到 body 后的卡片）
+   不走上面 .n-layout-content 范围，所以不会被液态玻璃覆盖
+   但 theme override 的 cardColor / modalColor 会生效
+   补一条兑底让颜色、边框、背景色都跟主题走（2026-06-30 全局修复）
+   ============================================================ */
+.n-modal .n-card,
+.n-drawer .n-card,
+.n-popover .n-card {
+  background: var(--n-card-color) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid var(--n-border-color) !important;
+  box-shadow: var(--n-box-shadow-2) !important;
+  color: var(--n-text-color) !important;
+}
+.n-modal .n-card::before,
+.n-drawer .n-card::before,
+.n-popover .n-card::before {
+  display: none !important;  /* 取消页面卡片的光晕装饰 */
 }
 
 /* 侧边栏 hover 项：渐变高光 */
@@ -530,6 +599,17 @@ code, pre, .mono, .n-code { font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code
   background: linear-gradient(90deg, rgba(255, 107, 53, 0.12) 0%, transparent 100%) !important;
 }
 
+/* 表格行选中状态（Scan 页面即将扫描列表点选行同步到指定项目，2026-06-30）
+   使用品牌色 primary 兑底，亮暗双模式都可辨 */
+.n-data-table-tr.preview-row-selected .n-data-table-td {
+  background: rgba(0, 78, 137, 0.10) !important;
+  border-left: 3px solid var(--n-primary-color) !important;
+}
+.is-dark .n-data-table-tr.preview-row-selected .n-data-table-td {
+  background: rgba(26, 101, 158, 0.22) !important;
+  border-left: 3px solid var(--n-primary-color) !important;
+}
+
 /* 页面入场动画：卡片依次浮入 */
 @keyframes fade-up {
   from { opacity: 0; transform: translateY(8px); }
@@ -544,15 +624,19 @@ code, pre, .mono, .n-code { font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code
 .n-layout-content > *:nth-child(4) { animation-delay: 0.20s; }
 .n-layout-content > *:nth-child(5) { animation-delay: 0.25s; }
 
-/* 主按钮：品牌渐变 */
-.n-button:not(.n-button--default-type):not(.n-button--tertiary-type):not(.n-button--quaternary-type):not(.n-button--text-type) {
+/* 主按钮：品牌渐变（只对 primary 加渐变，2026-06-30 修复）
+   之前用 :not(.n-button--default-type):not(.n-button--tertiary-type):not(.n-button--quaternary-type):not(.n-button--text-type)
+   错误地把 error/warning/info/success 都强压成蓝渐变。
+   改用白名单 .n-button--primary-type，只对 primary 加品牌渐变，
+   error / warning / info / success 按钮恢复 Naive UI 默认主题色（各走各的色） */
+.n-button--primary-type {
   background: linear-gradient(135deg, #004E89 0%, #1A659E 100%) !important;
   border: none !important;
   box-shadow: 0 2px 8px rgba(0, 78, 137, 0.35);
   transition: all 0.2s ease !important;
   color: #FFFFFF !important;
 }
-.n-button:not(.n-button--default-type):hover:not(.n-button--disabled) {
+.n-button--primary-type:hover:not(.n-button--disabled) {
   box-shadow: 0 4px 16px rgba(0, 78, 137, 0.5) !important;
   transform: translateY(-1px);
 }

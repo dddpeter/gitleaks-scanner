@@ -2,28 +2,33 @@
   <n-space vertical :size="16">
     <n-card title="历史对比" size="small">
       <n-space :size="16" style="margin-bottom: 16px">
-        <n-select v-model:value="batchA" :options="batchOptions" placeholder="批次 A" style="width: 300px" />
+        <n-select v-model:value="batchA" :options="batchOptions" filterable placeholder="批次 A" style="width: 300px" />
         <n-text depth="3" style="line-height: 34px">⇔</n-text>
-        <n-select v-model:value="batchB" :options="batchOptions" placeholder="批次 B" style="width: 300px" />
+        <n-select v-model:value="batchB" :options="batchOptions" filterable placeholder="批次 B" style="width: 300px" />
         <n-button type="primary" size="small" @click="loadComparison" :disabled="!batchA || !batchB">对比</n-button>
       </n-space>
     </n-card>
 
-    <n-card v-if="comparison.length" title="对比结果" size="small">
-      <n-space :size="16" style="margin-bottom: 16px">
-        <n-statistic label="新增" :value="summary.newCount" />
-        <n-statistic label="减少" :value="summary.resolvedCount" />
-        <n-statistic label="不变" :value="summary.persistedCount" />
+    <n-card v-if="hasCompared" title="对比结果" size="small">
+      <n-space v-if="!comparison.length" style="padding: 16px 0">
+        <n-text depth="3">该批次对比无有效泄露记录</n-text>
       </n-space>
-      <n-data-table
-        :columns="detailColumns"
-        :data="comparison"
-        :row-key="(row: any) => row.project"
-        size="small"
-        :max-height="400"
-        virtual-scroll
-        :row-props="rowProps"
-      />
+      <template v-else>
+        <n-space :size="16" style="margin-bottom: 16px">
+          <n-statistic label="新增" :value="summary.newCount" />
+          <n-statistic label="减少" :value="summary.resolvedCount" />
+          <n-statistic label="不变" :value="summary.persistedCount" />
+        </n-space>
+        <n-data-table :single-line="false"
+          :columns="detailColumns"
+          :data="comparison"
+          :row-key="(row: any) => row.project"
+          size="small"
+          :max-height="400"
+          virtual-scroll
+          :row-props="rowProps"
+        />
+      </template>
     </n-card>
   </n-space>
 </template>
@@ -59,6 +64,7 @@ const batches = ref<BatchRow[]>([])
 const batchA = ref<number | null>(null)
 const batchB = ref<number | null>(null)
 const comparison = ref<ComparisonRow[]>([])
+const hasCompared = ref(false)
 
 const batchOptions = computed(() =>
   batches.value.map(b => ({ label: `#${b.id} ${b.batch_name} (${fmtDate(b.created_at)})`, value: b.id }))
@@ -95,7 +101,10 @@ async function loadComparison() {
   try {
     const data = await invoke<ComparisonRow[]>('get_history_comparison', { batchIdA: batchA.value, batchIdB: batchB.value })
     comparison.value = data
+    hasCompared.value = true
   } catch (e: any) {
+    comparison.value = []
+    hasCompared.value = true
     window.$message?.error(e.message || '对比失败')
   }
 }

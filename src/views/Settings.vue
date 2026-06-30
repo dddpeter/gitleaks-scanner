@@ -18,7 +18,7 @@
           <n-input-number v-model:value="settings.concurrency" :min="1" :max="16" />
         </n-form-item>
         <n-form-item label="默认扫描模式">
-          <n-select v-model:value="settings.default_mode" :options="modeOptions" />
+          <n-select v-model:value="settings.default_mode" :options="modeOptions" filterable />
         </n-form-item>
         <n-form-item>
           <n-button type="primary" @click="saveSettings" size="small">
@@ -35,7 +35,7 @@
         </n-button>
       </template>
 
-      <n-data-table :columns="envColumns" :data="envVars" size="small" />
+      <n-data-table :single-line="false" :columns="envColumns" :data="envVars" size="small" />
       <n-space style="margin-top: 12px">
         <n-input v-model:value="newEnvKey" placeholder="KEY" style="width: 160px" />
         <n-input v-model:value="newEnvValue" placeholder="VALUE" style="width: 300px" show-password-on="click" type="password" />

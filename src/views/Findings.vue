@@ -22,6 +22,7 @@
           :options="severityOptions"
           placeholder="严重性"
           clearable
+          filterable
           style="width: 120px"
         />
         <n-select
@@ -29,6 +30,7 @@
           :options="statusOptions"
           placeholder="状态"
           clearable
+          filterable
           style="width: 120px"
         />
         <n-select
@@ -36,6 +38,7 @@
           :options="store.projectOptions"
           placeholder="项目"
           clearable
+          filterable
           style="width: 180px"
         />
         <n-select
@@ -43,25 +46,46 @@
           :options="store.batchOptions"
           placeholder="批次"
           clearable
+          filterable
           style="width: 250px"
+        />
+        <n-select
+          v-model:value="store.filterAuthor"
+          :options="store.authorOptions"
+          placeholder="提交者"
+          clearable
+          filterable
+          style="width: 160px"
+        />
+        <n-select
+          v-model:value="store.filterTeam"
+          :options="store.teamOptions"
+          placeholder="团队"
+          clearable
+          filterable
+          style="width: 160px"
         />
         <n-input
           v-model:value="store.filterKeyword"
-          placeholder="关键词搜索 (Rule/文件/Secret)"
+          placeholder="关键词 (Commit/作者/规则/文件/Secret)"
           clearable
           style="width: 250px"
         />
       </n-space>
       <n-space :size="8" style="margin-bottom: 8px">
-        <n-tag type="error" size="small">HIGH: {{ store.severityCounts.high }}</n-tag>
-        <n-tag type="warning" size="small">MEDIUM: {{ store.severityCounts.medium }}</n-tag>
-        <n-tag type="info" size="small">LOW: {{ store.severityCounts.low }}</n-tag>
+        <!-- 统计 tag：走与 SeverityBadge 一致的色板（A + C 方案） -->
+        <n-tag
+          v-for="(count, level) in { HIGH: store.severityCounts.high, MEDIUM: store.severityCounts.medium, LOW: store.severityCounts.low }"
+          :key="level"
+          :color="{ color: isDark ? SEVERITY_COLORS[level as keyof typeof SEVERITY_COLORS].bgDark : SEVERITY_COLORS[level as keyof typeof SEVERITY_COLORS].bg, textColor: isDark ? SEVERITY_COLORS[level as keyof typeof SEVERITY_COLORS].textDark : SEVERITY_COLORS[level as keyof typeof SEVERITY_COLORS].text, borderColor: isDark ? SEVERITY_COLORS[level as keyof typeof SEVERITY_COLORS].bgDark : SEVERITY_COLORS[level as keyof typeof SEVERITY_COLORS].bg }"
+          size="small"
+        >{{ level }}: {{ count }}</n-tag>
         <n-tag size="small">显示: {{ store.filteredFindings.length }} / {{ store.totalCount }}</n-tag>
       </n-space>
     </n-card>
 
     <n-card size="small">
-      <n-data-table
+      <n-data-table :single-line="false"
         :columns="columns"
         :data="store.filteredFindings"
         :row-key="(row: any) => row.id"
@@ -75,8 +99,15 @@
       />
     </n-card>
 
-    <n-modal v-model:show="showDetail" preset="card" :title="'泄露详情 #' + selectedFinding?.id" style="max-width: 800px">
-      <n-descriptions v-if="selectedFinding" bordered :column="2" label-placement="left" size="small">
+    <n-modal v-model:show="showDetail" preset="card" :title="'泄露详情 #' + selectedFinding?.id" style="max-width: 1100px">
+      <n-descriptions
+        v-if="selectedFinding"
+        bordered
+        :column="2"
+        label-placement="left"
+        size="small"
+        :label-style="{ width: '120px', minWidth: '120px' }"
+      >
         <n-descriptions-item label="Rule ID" :span="2">
           <n-text code>{{ selectedFinding.rule_id }}</n-text>
         </n-descriptions-item>
@@ -90,11 +121,22 @@
           <n-text code>{{ selectedFinding.file_path }}:{{ selectedFinding.start_line }}-{{ selectedFinding.end_line }}</n-text>
         </n-descriptions-item>
         <n-descriptions-item label="Secret" :span="2">
-          <n-input :value="selectedFinding.secret" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" readonly style="font-family: monospace; color: #d32f2f" />
+          <n-input :value="selectedFinding.secret" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" readonly style="font-family: monospace; color: var(--n-error-color)" />
         </n-descriptions-item>
         <n-descriptions-item label="Entropy">{{ selectedFinding.entropy }}</n-descriptions-item>
         <n-descriptions-item label="项目">{{ selectedFinding.project_name }}</n-descriptions-item>
         <n-descriptions-item label="作者">{{ selectedFinding.author }}</n-descriptions-item>
+        <n-descriptions-item label="团队">
+          <n-select
+            v-model:value="selectedTeam"
+            :options="store.teamOptions"
+            placeholder="选择团队"
+            clearable
+            filterable
+            style="width: 200px"
+            @update:value="(v: string) => handleUpdateTeam(selectedFinding!.id, v)"
+          />
+        </n-descriptions-item>
         <n-descriptions-item label="日期">{{ selectedFinding.commit_date }}</n-descriptions-item>
         <n-descriptions-item label="Commit" :span="2">
           <n-text code>{{ selectedFinding.commit_sha }}</n-text>
@@ -130,11 +172,13 @@ import {
 } from 'naive-ui'
 import { useFindingsStore, type Finding } from '../stores/findings'
 import SeverityBadge from '../components/SeverityBadge.vue'
+import { SEVERITY_COLORS } from '../components/severityColors'
 import DiffViewer from '../components/DiffViewer.vue'
 import { RefreshOutline, LinkOutline } from '@vicons/ionicons5'
 
 const darkMode = inject<Ref<boolean>>('darkMode', { value: false } as any)
 const linkColor = computed(() => darkMode.value ? '#58A6FF' : '#4098fc')
+const isDark = computed(() => darkMode.value)
 
 function fmtDate(s: string) {
   if (!s) return '-'
@@ -146,6 +190,7 @@ const store = useFindingsStore()
 const route = useRoute()
 const showDetail = ref(false)
 const selectedFinding = ref<Finding | null>(null)
+const selectedTeam = ref<string | null>(null)
 
 const severityOptions = [
   { label: 'HIGH', value: 'high' },
@@ -159,8 +204,11 @@ const statusOptions = [
   { label: '误报', value: 'false_positive' },
 ]
 
-function statusTagType(f: Finding): 'error' | 'success' | 'warning' | 'default' {
-  if (f.is_false_positive) return 'warning'
+// 状态 tag type（A + C 方案：与 severity 区分色相）
+// 误报走 info 蓝（sky 系）不与 severity 的 MEDIUM warning（amber 黄）撞
+// 已确认走 success 绿，待处理走 default 灰
+function statusTagType(f: Finding): 'error' | 'success' | 'info' | 'default' {
+  if (f.is_false_positive) return 'info'
   if (f.reviewed) return 'success'
   return 'default'
 }
@@ -195,7 +243,7 @@ function maskSecret(s: string) {
 function rowProps(row: Finding) {
   return {
     style: row.is_false_positive ? 'opacity: 0.5' : 'cursor: pointer',
-    onClick: () => { selectedFinding.value = row; showDetail.value = true },
+    onClick: () => { selectedFinding.value = row; selectedTeam.value = row.team_name || null; showDetail.value = true },
   }
 }
 
@@ -215,6 +263,15 @@ async function handleMarkStatus(id: number, status: string) {
     await store.updateFindingStatus(id, status)
     showDetail.value = false
     window.$message?.success(status === 'false_positive' ? '已标记为误报' : '已标记为已确认')
+  } catch (e: any) {
+    window.$message?.error(e.message || '操作失败')
+  }
+}
+
+async function handleUpdateTeam(id: number, teamName: string | null) {
+  try {
+    await store.updateFindingTeam(id, teamName || '')
+    window.$message?.success(teamName ? `已修改团队为：${teamName}` : '已清除手动团队')
   } catch (e: any) {
     window.$message?.error(e.message || '操作失败')
   }

@@ -15,11 +15,19 @@
     <!-- Trend + Severity Row -->
     <n-grid :cols="2" :x-gap="12" :y-gap="12">
       <n-gi>
-        <n-card title="泄露趋势（按批次）" size="small">
+        <n-card size="small">
+          <template #header>泄露趋势</template>
+          <template #header-extra>
+            <n-radio-group v-model:value="trendRange" size="small">
+              <n-radio-button value="7d">最近7天</n-radio-button>
+              <n-radio-button value="30d">最近30天</n-radio-button>
+              <n-radio-button value="1y">最近1年</n-radio-button>
+            </n-radio-group>
+          </template>
           <LeakChart
             type="line"
             :x-data="trendXData"
-            :data="trendData"
+            :series="trendSeries"
             :height="280"
           />
         </n-card>
@@ -60,7 +68,7 @@
 
     <!-- System Ranking Table -->
     <n-card title="系统泄露排行" size="small">
-      <n-data-table
+      <n-data-table :single-line="false"
         :columns="systemColumns"
         :data="systemRanking"
         :row-key="(row: any) => row.name"
@@ -72,12 +80,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, inject, watch, onMounted, type Ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { NSpace, NGrid, NGi, NCard, NDataTable } from 'naive-ui'
+import { NSpace, NGrid, NGi, NCard, NDataTable, NRadioGroup, NRadioButton } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import LeakChart from '../components/LeakChart.vue'
 import ColorStatCard from '../components/ColorStatCard.vue'
+import { TREND_COLORS, SEVERITY_COLORS, type TrendSeries, type SeverityLevel } from '../components/severityColors'
 import {
   FlameOutline, WarningOutline, FolderOutline, GitCompareOutline,
   ShieldCheckmarkOutline, CheckmarkDoneOutline,
@@ -90,7 +99,6 @@ interface DashboardStats {
   fp_count: number
   clean_projects: number
   total_batches: number
-  batches: Array<{ id: number; batch_name: string; created_at: string; leak_count: number; valid_count: number }>
   rule_distribution: Array<{ rule_id: string; count: number }>
   severity_distribution: Record<string, number>
   system_distribution: Array<{ sys_name: string; count: number }>
@@ -99,7 +107,7 @@ interface DashboardStats {
 const stats = ref<DashboardStats>({
   total_projects: 0, valid_leaks: 0, high_count: 0,
   fp_count: 0, clean_projects: 0, total_batches: 0,
-  batches: [], rule_distribution: [],
+  rule_distribution: [],
   severity_distribution: {}, system_distribution: [],
 })
 
@@ -112,27 +120,45 @@ const statCards = computed(() => [
   { label: '干净项目', value: stats.value.clean_projects, colorKey: 'green' as const, icon: CheckmarkDoneOutline },
 ])
 
-function fmtDate(s: string) {
-  if (!s) return '-'
-  const d = new Date(s)
-  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`
+// Trend — cumulative leaked / unresolved / resolved over time
+const darkMode = inject<Ref<boolean>>('darkMode', { value: false } as any)
+interface TrendPoint { date: string; leaked: number; resolved: number; unresolved: number; fp: number }
+const trend = ref<TrendPoint[]>([])
+const trendRange = ref<'7d' | '30d' | '1y'>('7d')
+const trendXData = computed(() => trend.value.map(p => p.date.slice(5)))
+// trend 4 条线：使用 TREND_COLORS 色板（避开 severity 5 段色相，2026-06-30）
+const trendSeries = computed(() => {
+  const dark = darkMode.value
+  const t = (key: TrendSeries) => dark ? TREND_COLORS[key].dark : TREND_COLORS[key].light
+  return [
+    { name: '已泄露', data: trend.value.map(p => p.leaked), color: t('leaked') },
+    { name: '未解决', data: trend.value.map(p => p.unresolved), color: t('unresolved') },
+    { name: '已解决', data: trend.value.map(p => p.resolved), color: t('resolved') },
+    { name: '误报',   data: trend.value.map(p => p.fp),         color: t('fp') },
+  ]
+})
+async function loadTrend() {
+  try {
+    trend.value = await invoke<TrendPoint[]>('get_leak_trend', { range: trendRange.value })
+  } catch (e: any) {
+    console.error('Failed to load trend:', e)
+  }
 }
-
-// Trend line chart — leak count per batch over time
-const trendXData = computed(() =>
-  stats.value.batches.map(b => fmtDate(b.created_at).slice(5))
-)
-const trendData = computed(() =>
-  stats.value.batches.map(b => ({ name: b.batch_name, value: b.valid_count }))
-)
+watch(trendRange, () => loadTrend())
 
 // Severity pie chart
-const severityData = computed(() => [
-  { name: 'HIGH', value: stats.value.severity_distribution.high || 0, itemStyle: { color: '#d32f2f' } },
-  { name: 'MEDIUM', value: stats.value.severity_distribution.medium || 0, itemStyle: { color: '#f57c00' } },
-  { name: 'LOW', value: stats.value.severity_distribution.low || 0, itemStyle: { color: '#fbc02d' } },
-  { name: 'INFO', value: stats.value.severity_distribution.info || 0, itemStyle: { color: '#1976d2' } },
-])
+// severity 饼图：5 段色与 SeverityBadge / LeakChart 完全一致（2026-06-30）
+const severityData = computed(() => {
+  const dark = darkMode.value
+  const c = (level: SeverityLevel) => dark ? SEVERITY_COLORS[level].chartDark : SEVERITY_COLORS[level].chart
+  return [
+    { name: 'CRITICAL', value: stats.value.severity_distribution.critical || stats.value.severity_distribution.high || 0, itemStyle: { color: c('CRITICAL') } },
+    { name: 'HIGH',     value: stats.value.severity_distribution.high || 0,     itemStyle: { color: c('HIGH') } },
+    { name: 'MEDIUM',   value: stats.value.severity_distribution.medium || 0,   itemStyle: { color: c('MEDIUM') } },
+    { name: 'LOW',      value: stats.value.severity_distribution.low || 0,      itemStyle: { color: c('LOW') } },
+    { name: 'INFO',     value: stats.value.severity_distribution.info || 0,     itemStyle: { color: c('INFO') } },
+  ]
+})
 
 // Top 10 rules bar
 const ruleCategories = computed(() =>
@@ -176,5 +202,5 @@ async function loadStats() {
   }
 }
 
-onMounted(() => loadStats())
+onMounted(() => { loadStats(); loadTrend() })
 </script>

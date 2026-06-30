@@ -24,6 +24,7 @@ export interface Finding {
   created_at: string
   project_name: string
   git_url: string
+  team_name: string
   diff: string
 }
 
@@ -36,6 +37,8 @@ export const useFindingsStore = defineStore('findings', () => {
   const filterProject = ref<string | null>(null)
   const filterBatchId = ref<number | null>(null)
   const filterKeyword = ref('')
+  const filterAuthor = ref<string | null>(null)
+  const filterTeam = ref<string | null>(null)
   const totalCount = ref(0)
 
   const filteredFindings = computed(() => {
@@ -59,15 +62,27 @@ export const useFindingsStore = defineStore('findings', () => {
     if (filterBatchId.value) {
       result = result.filter(f => f.batch_id === filterBatchId.value)
     }
+    if (filterAuthor.value) {
+      result = result.filter(f => f.author === filterAuthor.value)
+    }
+    if (filterTeam.value) {
+      if (filterTeam.value === '__unassigned__') {
+        result = result.filter(f => !f.team_name)
+      } else {
+        result = result.filter(f => f.team_name === filterTeam.value)
+      }
+    }
     if (filterKeyword.value) {
       const kw = filterKeyword.value.toLowerCase()
       result = result.filter(f =>
         f.rule_id.toLowerCase().includes(kw) ||
         f.file_path.toLowerCase().includes(kw) ||
-        f.secret.toLowerCase().includes(kw) ||
+        (f.secret && f.secret.toLowerCase().includes(kw)) ||
         (f.author && f.author.toLowerCase().includes(kw)) ||
         (f.commit_sha && f.commit_sha.toLowerCase().includes(kw)) ||
-        (f.project_name && f.project_name.toLowerCase().includes(kw))
+        (f.commit_msg && f.commit_msg.toLowerCase().includes(kw)) ||
+        (f.project_name && f.project_name.toLowerCase().includes(kw)) ||
+        (f.team_name && f.team_name.toLowerCase().includes(kw))
       )
     }
     return result
@@ -87,6 +102,19 @@ export const useFindingsStore = defineStore('findings', () => {
   const projectOptions = computed(() => {
     const names = [...new Set(findings.value.map(f => f.project_name).filter(Boolean))].sort()
     return names.map(n => ({ label: n, value: n }))
+  })
+  const authorOptions = computed(() => {
+    const names = [...new Set(findings.value.map(f => f.author).filter(Boolean))].sort()
+    return names.map(n => ({ label: n, value: n }))
+  })
+  const teamOptions = computed(() => {
+    const names = [...new Set(findings.value.map(f => f.team_name).filter(Boolean))].sort()
+    const options = names.map(n => ({ label: n, value: n }))
+    const hasUnassigned = findings.value.some(f => !f.team_name)
+    if (hasUnassigned) {
+      options.unshift({ label: '未分配', value: '__unassigned__' })
+    }
+    return options
   })
 
   const batchOptions = computed(() => allBatches.value.map(b => ({
@@ -145,9 +173,19 @@ export const useFindingsStore = defineStore('findings', () => {
       } else if (status === 'confirmed') {
         f.is_false_positive = 0
         f.reviewed = 1
-      } else if (status === 'pending') {
-        f.is_false_positive = 0
-        f.reviewed = 0
+      }
+    }
+  }
+
+  async function updateFindingTeam(id: number, teamName: string) {
+    await invoke('update_finding_team', { id, teamName })
+    const finding = findings.value.find(f => f.id === id)
+    const projectId = finding?.project_id
+    if (projectId !== undefined) {
+      for (const f of findings.value) {
+        if (f.project_id === projectId) {
+          f.team_name = teamName || null
+        }
       }
     }
   }
@@ -155,7 +193,9 @@ export const useFindingsStore = defineStore('findings', () => {
   return {
     findings, loading, selectedRowKeys,
     filterSeverity, filterStatus, filterProject, filterBatchId, filterKeyword,
+    filterAuthor, filterTeam,
     totalCount, filteredFindings, severityCounts, projectOptions, batchOptions,
-    loadFindings, loadBatches, batchMarkFalsePositive, updateFindingStatus,
+    authorOptions, teamOptions,
+    loadFindings, loadBatches, batchMarkFalsePositive, updateFindingStatus, updateFindingTeam,
   }
 })

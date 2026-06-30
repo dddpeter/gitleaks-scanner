@@ -1,6 +1,13 @@
 use rusqlite::Connection;
 use serde_json::Value;
 
+/// Resolve the app data directory under the user's home (~/.gitleaks-scanner).
+pub fn app_home() -> String {
+    dirs::home_dir()
+        .map(|h| h.join(".gitleaks-scanner").to_string_lossy().to_string())
+        .unwrap_or_else(|| "/works/scan_workspace".to_string())
+}
+
 /// Default settings with fallback values
 pub struct AppConfig {
     pub scan_workspace: String,
@@ -15,15 +22,16 @@ pub struct AppConfig {
 
 impl Default for AppConfig {
     fn default() -> Self {
+        let home = app_home();
         Self {
-            scan_workspace: "/works/scan_workspace".to_string(),
-            report_dir: "/works/scanner_report".to_string(),
+            scan_workspace: format!("{}/workspace", home),
+            report_dir: format!("{}/reports", home),
             sonar_scanner: "/data/devsoft/sonar-scanner-8.0.1.6346-linux-x64/bin/sonar-scanner".to_string(),
             gitleaks_path: "gitleaks".to_string(),
             concurrency: 4,
             default_mode: "full".to_string(),
-            env_path: "/works/scan_workspace/.env".to_string(),
-            db_path: "/works/scan_workspace/scanner_app.db".to_string(),
+            env_path: format!("{}/.env", home),
+            db_path: format!("{}/scanner_app.db", home),
         }
     }
 }

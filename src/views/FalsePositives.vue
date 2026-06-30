@@ -1,5 +1,7 @@
 <template>
   <n-space vertical :size="16">
+    <n-tabs type="line" animated>
+    <n-tab-pane name="rules" tab="误报规则管理">
     <n-card title="误报规则管理" size="small">
       <template #header-extra>
         <n-space>
@@ -17,7 +19,7 @@
     </n-card>
 
     <n-card size="small">
-      <n-data-table
+      <n-data-table :single-line="false"
         :columns="columns"
         :data="rules"
         :row-key="(row: any) => row.id"
@@ -27,6 +29,18 @@
         virtual-scroll
       />
     </n-card>
+    </n-tab-pane>
+    <n-tab-pane name="auto" :tab="`主动发现 (${autoFp.length})`">
+      <n-card size="small">
+        <n-data-table :single-line="false" :columns="fpColumns" :data="autoFp" :loading="fpLoading" size="small" :max-height="500" virtual-scroll :pagination="{ pageSize: 50 }" />
+      </n-card>
+    </n-tab-pane>
+    <n-tab-pane name="manual" :tab="`手动标记 (${manualFp.length})`">
+      <n-card size="small">
+        <n-data-table :single-line="false" :columns="fpColumns" :data="manualFp" :loading="fpLoading" size="small" :max-height="500" virtual-scroll :pagination="{ pageSize: 50 }" />
+      </n-card>
+    </n-tab-pane>
+    </n-tabs>
 
     <!-- 添加/编辑规则弹窗 -->
     <n-modal v-model:show="showModal" preset="card" :title="editingRule ? '编辑误报规则' : '添加误报规则'" style="max-width: 650px">
@@ -38,7 +52,7 @@
           <n-input v-model:value="form.pattern" placeholder="正则表达式，如: _auth_user_hash" />
         </n-form-item>
         <n-form-item label="严重性">
-          <n-select v-model:value="form.severity" :options="severityOptions" />
+          <n-select v-model:value="form.severity" :options="severityOptions" filterable />
         </n-form-item>
         <n-form-item label="描述">
           <n-input v-model:value="form.description" type="textarea" placeholder="规则说明" />
@@ -84,7 +98,7 @@
 import { ref, computed, onMounted, h } from 'vue'
 import {
   NCard, NSpace, NDataTable, NModal, NForm, NFormItem,
-  NInput, NSelect, NTag, NButton, NText, NIcon,
+  NInput, NSelect, NTag, NButton, NText, NIcon, NTabs, NTabPane,
 } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import { invoke } from '@tauri-apps/api/core'
@@ -104,6 +118,43 @@ interface FpRule {
 const rules = ref<FpRule[]>([])
 const loading = ref(false)
 const reapplying = ref(false)
+
+interface FpFinding {
+  id: number
+  rule_id: string
+  file_path: string
+  project_name: string
+  fp_rule: string
+  created_at: string
+}
+const fpFindings = ref<FpFinding[]>([])
+const fpLoading = ref(false)
+const autoFp = computed(() => fpFindings.value.filter(f => f.fp_rule && f.fp_rule.trim()))
+const manualFp = computed(() => fpFindings.value.filter(f => !f.fp_rule || !f.fp_rule.trim()))
+const fpColumns: DataTableColumns<FpFinding> = [
+  { title: '规则', key: 'rule_id', width: 160, ellipsis: { tooltip: true } },
+  { title: '文件', key: 'file_path', width: 300, ellipsis: { tooltip: true } },
+  { title: '项目', key: 'project_name', width: 150, ellipsis: { tooltip: true } },
+  {
+    title: '来源', key: 'fp_rule', width: 150,
+    render: (row: FpFinding) => row.fp_rule
+      ? h(NTag, { type: 'info', size: 'small' }, () => row.fp_rule)
+      : h(NTag, { type: 'warning', size: 'small' }, () => '手动标记'),
+  },
+  { title: '时间', key: 'created_at', width: 170 },
+]
+async function loadFpFindings() {
+  fpLoading.value = true
+  try {
+    const res = await invoke<{ data: FpFinding[]; total: number }>('get_findings', {
+      page: 1, pageSize: 10000, severity: null, projectId: null, ruleId: null,
+      status: 'false_positive', keyword: null, batchId: null,
+    })
+    fpFindings.value = res.data || []
+  } finally {
+    fpLoading.value = false
+  }
+}
 const showModal = ref(false)
 const editingRule = ref<FpRule | null>(null)
 const form = ref({ name: '', pattern: '', description: '', severity: 'ignore' })
@@ -237,5 +288,5 @@ async function handleReapply() {
   }
 }
 
-onMounted(() => loadRules())
+onMounted(() => { loadRules(); loadFpFindings() })
 </script>

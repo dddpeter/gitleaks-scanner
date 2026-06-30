@@ -18,7 +18,7 @@
         </n-space>
       </template>
       <n-space :size="16">
-        <n-select v-model:value="selectedBatch" :options="batchOptions" placeholder="选择批次" style="width: 280px" />
+        <n-select v-model:value="selectedBatch" :options="batchOptions" filterable placeholder="选择批次" style="width: 280px" />
         <n-radio-group v-model:value="reportFormat">
           <n-radio-button value="html">HTML</n-radio-button>
           <n-radio-button value="csv">CSV</n-radio-button>
@@ -26,32 +26,19 @@
       </n-space>
     </n-card>
 
-    <!-- HTML 报告：全屏弹窗预览，纯白背景渲染，不受 Naive UI 卡片样式干扰 -->
-    <n-modal
-      v-model:show="previewVisible"
-      preset="card"
+    <!-- 报告渲染区：直接在页面内渲染（已去掉 modal 弹窗，2026-06-30）
+         强制 light color-scheme（CSS 在下方），不受 App 暗色模式影响 -->
+    <n-card
+      v-if="reportContent"
       :title="`报告预览 - 批次 #${selectedBatch}`"
-      style="width: 95vw; max-width: 1600px; top: 24px"
-      :bordered="false"
-      :segmented="false"
-      size="huge"
-      :mask-closable="true"
-      :style-body="{ padding: 0, background: '#f0f2f5' }"
+      size="small"
     >
-      <template #header-extra>
-        <n-space :size="8">
-          <n-button size="small" type="primary" @click="handlePrintPdf">
-            <template #icon><n-icon><PrintOutline /></n-icon></template>
-            导出 PDF
-          </n-button>
-          <n-button size="small" @click="handleSave" :loading="saving">
-            <template #icon><n-icon><DownloadOutline /></n-icon></template>
-            保存 HTML
-          </n-button>
-        </n-space>
-      </template>
       <div class="report-stage">
-        <div v-if="reportFormat === 'html'" class="report-host" v-html="reportContent" />
+        <div
+          v-if="reportFormat === 'html'"
+          class="report-host"
+          v-html="reportContent"
+        />
         <n-input
           v-else
           :value="reportContent"
@@ -60,40 +47,45 @@
           readonly
         />
       </div>
-    </n-modal>
-
-    <!-- 报告已生成但未打开预览时的内嵌预览（仅小尺寸提示用，主入口是上面 modal） -->
-    <n-card
-      v-if="reportContent && !previewVisible && reportFormat === 'csv'"
-      title="报告生成结果"
-      size="small"
-    >
-      <n-input :value="reportContent" type="textarea" :autosize="{ minRows: 4, maxRows: 10 }" readonly />
     </n-card>
-
-    <n-empty
-      v-if="reportContent && !previewVisible && reportFormat === 'html'"
-      description="HTML 报告已生成，点击上方『导出 PDF』或『保存 HTML』按钮，或重新点击『生成报告』重新预览"
-      style="margin-top: 24px"
-    >
-      <template #extra>
-        <n-button type="primary" @click="previewVisible = true">打开报告预览</n-button>
-      </template>
-    </n-empty>
   </n-space>
 </template>
 
 <style scoped>
 .report-stage {
-  /* 给报告一个独立画布，不被 Naive UI 主题污染 */
-  background: #f0f2f5;
+  /* 给报告一个独立画布，背景跟随 App 主题但内容强制 light */
   padding: 0;
-  max-height: calc(100vh - 220px);
+  min-height: 400px;
+  max-height: calc(100vh - 200px);
   overflow: auto;
+  border-radius: 8px;
 }
+</style>
+
+<style>
+/* 报告区域强制 light color-scheme（2026-06-30）
+   原因：报告 HTML 内部写死了亮色（body color:#333 / .stat-card background:white），
+   App 切到暗色后，CSS 变量和继承会把这些覆盖成"白底白字"看不出。
+   报告本身是独立交付物（导出 PDF / 另存 HTML），不应该跟 App 主题耦合。 */
 .report-host {
-  /* 强制从应用主题里独立出来 */
-  background: #f0f2f5;
+  color-scheme: light !important;
+  color: #333 !important;
+  background: #f0f2f5 !important;
+  /* 覆盖 Naive UI 变量继承，避免暗色模式污染报告内部元素 */
+  --n-text-color: #333;
+  --n-text-color-1: #1F2937;
+  --n-text-color-2: #6B7280;
+  --n-text-color-3: #9CA3AF;
+  --n-text-color-disabled: #9CA3AF;
+  --n-placeholder-color: #9CA3AF;
+}
+/* 非 scoped：覆盖 .report-host 内报告 HTML 自己的 .container max-width
+   报告模板（gen_report_v2.py）默认 max-width: 1400px，
+   在大屏幕下留白太多；这里放宽到 1600px，居中 */
+.report-host .container {
+  max-width: 1600px !important;
+  margin: 0 auto !important;
+  padding: 24px 32px !important;
 }
 </style>
 
@@ -101,7 +93,7 @@
 import { ref, computed, onMounted } from 'vue'
 import {
   NSpace, NCard, NSelect, NRadioGroup, NRadioButton,
-  NButton, NInput, NIcon, NModal, NEmpty,
+  NButton, NInput, NIcon,
 } from 'naive-ui'
 import { invoke } from '@tauri-apps/api/core'
 import { save } from '@tauri-apps/plugin-dialog'
@@ -126,7 +118,6 @@ const reportContent = ref('')
 const generating = ref(false)
 const saving = ref(false)
 const batches = ref<BatchRow[]>([])
-const previewVisible = ref(false)
 
 const batchOptions = computed(() =>
   batches.value.map(b => ({
@@ -157,8 +148,6 @@ async function handleGenerate() {
     } else {
       reportContent.value = result
       window.$message?.success('HTML 报告已生成')
-      // HTML 报告：自动打开预览
-      previewVisible.value = true
     }
   } catch (e: any) {
     window.$message?.error(e.message || '生成报告失败')

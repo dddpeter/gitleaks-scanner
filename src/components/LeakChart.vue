@@ -24,12 +24,19 @@ interface ChartDataItem {
   itemStyle?: Record<string, any>
 }
 
+interface SeriesItem {
+  name: string
+  data: number[]
+  color?: string
+}
+
 const props = withDefaults(defineProps<{
   type: ChartType
   title?: string
-  data: ChartDataItem[]
+  data?: ChartDataItem[]
   categories?: string[]
   xData?: string[]
+  series?: SeriesItem[]
   height?: number
 }>(), {
   type: 'bar',
@@ -37,6 +44,7 @@ const props = withDefaults(defineProps<{
   data: () => [],
   categories: () => [],
   xData: () => [],
+  series: () => [],
   height: 280,
 })
 
@@ -51,18 +59,23 @@ const chartGradient = computed(() => isDark.value
   : [{ offset: 0, color: '#5c6bc0' }, { offset: 1, color: '#7c3aed' }]
 )
 
+// 跟 severityColors.ts 保持一致（A + C 方案，2026-06-30）
+// 亮色：red-600 / amber-500 / lime-600 / sky-600
+// 暗色：red-400 / amber-400 / lime-400 / sky-400
 const severityColors: Record<string, string> = {
-  HIGH: '#d32f2f',
-  MEDIUM: '#f57c00',
-  LOW: '#fbc02d',
-  INFO: '#1976d2',
+  CRITICAL: '#B91C1C',
+  HIGH: '#DC2626',
+  MEDIUM: '#F59E0B',
+  LOW: '#65A30D',
+  INFO: '#0284C7',
 }
 
 const darkSeverityColors: Record<string, string> = {
-  HIGH: '#F85149',
-  MEDIUM: '#D29922',
-  LOW: '#E3B341',
-  INFO: '#58A6FF',
+  CRITICAL: '#EF4444',
+  HIGH: '#F87171',
+  MEDIUM: '#FBBF24',
+  LOW: '#A3E635',
+  INFO: '#38BDF8',
 }
 
 function getSeverityColor(name: string) {
@@ -117,12 +130,32 @@ const chartOption = computed(() => {
         }],
       }
 
-    case 'line':
+    case 'line': {
+      const xAxis = { type: 'category', data: props.xData, axisLabel: { rotate: 30, fontSize: 11, color: textColor.value } }
+      const yAxis = { type: 'value', axisLabel: { color: textColor.value }, splitLine: { lineStyle: { color: borderColor.value } } }
+      if (props.series && props.series.length) {
+        return {
+          ...base,
+          legend: { top: 0, textStyle: { color: textColor.value } },
+          grid: { left: 50, right: 20, top: 40, bottom: 50 },
+          xAxis,
+          yAxis,
+          series: props.series.map(s => ({
+            type: 'line',
+            name: s.name,
+            data: s.data,
+            smooth: true,
+            lineStyle: { width: 2 },
+            itemStyle: { color: s.color },
+            areaStyle: { opacity: isDark.value ? 0.15 : 0.1 },
+          })),
+        }
+      }
       return {
         ...base,
         grid: { left: 50, right: 20, top: 30, bottom: 30 },
-        xAxis: { type: 'category', data: props.xData, axisLabel: { rotate: 30, fontSize: 11, color: textColor.value } },
-        yAxis: { type: 'value', axisLabel: { color: textColor.value }, splitLine: { lineStyle: { color: borderColor.value } } },
+        xAxis,
+        yAxis,
         series: [{
           type: 'line',
           data: props.data.map(d => d.value),
@@ -132,6 +165,7 @@ const chartOption = computed(() => {
           itemStyle: { color: chartPrimary.value },
         }],
       }
+    }
 
     case 'heatmap':
       return {
