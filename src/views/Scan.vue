@@ -265,10 +265,13 @@ import {
 } from '@vicons/ionicons5'
 import ColorStatCard from '../components/ColorStatCard.vue'
 import { useScannerStore } from '../stores/scanner'
+import { useFindingsStore } from '../stores/findings'
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 
 const router = useRouter()
 const scanner = useScannerStore()
+const findingsStore = useFindingsStore()
 
 function fmtDate(s: string) {
   if (!s) return '-'
@@ -427,6 +430,11 @@ async function handleRetryBatch(batchId: number) {
     window.$message?.error(e.message || e || '重试失败')
   }
 }
+
+// 监听 AI 分析完成事件，扫描结束后自动刷新 findings 列表
+listen('ai-analysis-done', async () => {
+  await findingsStore.loadFindings()
+})
 
 onMounted(() => {
   scanner.initEventListeners()

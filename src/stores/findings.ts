@@ -31,6 +31,8 @@ export interface Finding {
   assignee_email: string | null
   assigned_at: string | null
   assignment_note: string | null
+  ai_confidence: string | null
+  assignee_predicted: number | null
 }
 
 export interface TeamMember {

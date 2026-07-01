@@ -28,6 +28,37 @@
       </n-form>
     </n-card>
 
+    <n-card title="AI 模型配置（用于预分析）" size="small">
+      <n-form label-placement="left" label-width="160" :model="aiSettings">
+        <n-form-item label="API 端点">
+          <n-input v-model:value="aiSettings.ai_api_base_url" placeholder="https://api.groq.com/openai/v1" />
+        </n-form-item>
+        <n-form-item label="模型名称">
+          <n-input v-model:value="aiSettings.ai_model" placeholder="llama-3.3-70b-versatile" />
+        </n-form-item>
+        <n-form-item label="API Key">
+          <n-input v-model:value="aiSettings.ai_api_key" placeholder="sk-..." show-password-on="click" type="password" />
+        </n-form-item>
+        <n-form-item label="绕过系统代理">
+          <n-switch v-model:value="aiSettings.ai_no_proxy" />
+          <n-text depth="3" style="margin-left: 12px">内网网关建议开启，避免被外网代理拦截导致超时</n-text>
+        </n-form-item>
+        <n-form-item>
+          <n-space>
+            <n-button type="primary" @click="saveAiSettings" size="small">
+              <template #icon><n-icon><SaveOutline /></n-icon></template>保存
+            </n-button>
+            <n-button @click="testAiConnection" :loading="testingAi" size="small">
+              测试连接
+            </n-button>
+          </n-space>
+        </n-form-item>
+        <n-form-item v-if="aiTestResult">
+          <n-text :type="aiTestOk ? 'success' : 'error'">{{ aiTestResult }}</n-text>
+        </n-form-item>
+      </n-form>
+    </n-card>
+
     <n-card title=".env 配置" size="small">
       <template #header-extra>
         <n-button size="small" @click="loadEnv">
@@ -60,12 +91,22 @@ import { ref, computed, onMounted, h } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import {
   NSpace, NCard, NForm, NFormItem, NInput, NInputNumber,
-  NSelect, NButton, NDataTable, NText, NIcon, useMessage, NTag, NPopconfirm,
+  NSelect, NButton, NDataTable, NText, NIcon, useMessage, NTag, NPopconfirm, NSwitch,
 } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import { SaveOutline, RefreshOutline } from '@vicons/ionicons5'
 
 const msg = useMessage()
+
+const aiSettings = ref({
+  ai_api_base_url: '',
+  ai_model: '',
+  ai_api_key: '',
+  ai_no_proxy: true,
+})
+const testingAi = ref(false)
+const aiTestResult = ref('')
+const aiTestOk = ref(false)
 
 const settings = ref({
   scan_workspace: '/works/scan_workspace',
@@ -188,6 +229,64 @@ async function fetchSettings() {
   } catch {}
 }
 
+async function fetchAiSettings() {
+  try {
+    const s: any = await invoke('get_settings')
+    if (!s) return
+    if (s.ai_api_base_url) aiSettings.value.ai_api_base_url = s.ai_api_base_url
+    if (s.ai_model) aiSettings.value.ai_model = s.ai_model
+    if (s.ai_api_key) aiSettings.value.ai_api_key = s.ai_api_key
+    aiSettings.value.ai_no_proxy = s.ai_no_proxy !== 'false' && s.ai_no_proxy !== false
+  } catch {}
+}
+
+async function saveAiSettings() {
+  try {
+    await invoke('save_settings', {
+      settings: {
+        ai_api_base_url: aiSettings.value.ai_api_base_url,
+        ai_model: aiSettings.value.ai_model,
+        ai_api_key: aiSettings.value.ai_api_key,
+        ai_no_proxy: aiSettings.value.ai_no_proxy,
+      }
+    })
+    msg.success('AI 配置已保存')
+  } catch (e: any) {
+    msg.error('保存失败: ' + (e.message || e))
+  }
+}
+
+async function testAiConnection() {
+  if (!aiSettings.value.ai_api_base_url || !aiSettings.value.ai_api_key) {
+    aiTestResult.value = '请先填写 API 端点和 API Key'
+    aiTestOk.value = false
+    return
+  }
+  testingAi.value = true
+  aiTestResult.value = ''
+  try {
+    // 先保存配置，确保后端读到最新值（端点/Key/代理开关）
+    await invoke('save_settings', {
+      settings: {
+        ai_api_base_url: aiSettings.value.ai_api_base_url,
+        ai_model: aiSettings.value.ai_model,
+        ai_api_key: aiSettings.value.ai_api_key,
+        ai_no_proxy: aiSettings.value.ai_no_proxy,
+      }
+    })
+    const result: any = await invoke('test_ai_connection')
+    const list = (result.models || []) as string[]
+    const shown = list.slice(0, 5).join(', ')
+    aiTestResult.value = `连接成功，可用模型 ${result.count} 个` + (shown ? `（${shown}${result.count > 5 ? ' …' : ''}）` : '')
+    aiTestOk.value = true
+  } catch (e: any) {
+    aiTestResult.value = '连接失败: ' + (e.message || String(e))
+    aiTestOk.value = false
+  } finally {
+    testingAi.value = false
+  }
+}
+
 async function saveSettings() {
   await invoke('save_settings', { settings: settings.value })
   msg.success('设置已保存')
@@ -269,5 +368,5 @@ async function removeTeamDefault(teamName: string) {
   }
 }
 
-onMounted(() => { fetchSettings(); loadEnv(); loadTeamDefaults(); loadMembers() })
+onMounted(() => { fetchSettings(); fetchAiSettings(); loadEnv(); loadTeamDefaults(); loadMembers() })
 </script>

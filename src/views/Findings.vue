@@ -35,6 +35,15 @@
           >
             自动分配
           </n-button>
+          <n-button
+            type="info"
+            size="small"
+            :loading="reanalyzing"
+            @click="handleReanalyze"
+          >
+            <template #icon><n-icon><Sparkles /></n-icon></template>
+            AI 补跑
+          </n-button>
           <n-button size="small" @click="store.loadFindings()">
             <template #icon><n-icon><RefreshOutline /></n-icon></template>刷新
           </n-button>
@@ -255,11 +264,12 @@ import {
   NRadio, NRadioGroup,
 } from 'naive-ui'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
+import { invoke } from '@tauri-apps/api/core'
 import { useFindingsStore, type Finding } from '../stores/findings'
 import SeverityBadge from '../components/SeverityBadge.vue'
 import { SEVERITY_COLORS } from '../components/severityColors'
 import DiffViewer from '../components/DiffViewer.vue'
-import { RefreshOutline, LinkOutline } from '@vicons/ionicons5'
+import { RefreshOutline, LinkOutline, Sparkles } from '@vicons/ionicons5'
 
 const darkMode = inject<Ref<boolean>>('darkMode', { value: false } as any)
 const linkColor = computed(() => darkMode.value ? '#58A6FF' : '#4098fc')
@@ -317,13 +327,20 @@ const columns = [
   { title: '作者', key: 'author', width: 120, ellipsis: { tooltip: true } },
   { title: '团队', key: 'team_name', width: 150, ellipsis: { tooltip: true }, render: (row: any) => h(NTag, { size: 'small', bordered: false, type: row.team_name ? 'info' : 'default' }, { default: () => row.team_name || '-' }) },
   { title: '分配人', key: 'assignee_name', width: 120, ellipsis: { tooltip: true }, render: (row: Finding) => row.assignee_name ? h(NTag, { size: 'small', bordered: false, type: 'success' }, { default: () => row.assignee_name }) : h(NText, { depth: 3 }, () => '未分配') },
-  { title: '操作', key: 'action', width: 200, fixed: 'right' as const, render: (row: Finding) => h(NSpace, { size: 4 }, () => [
+  { title: 'AI 置信度', key: 'ai_confidence', width: 90, align: 'center' as const, render: (row: Finding) => {
+    if (!row.ai_confidence) return h(NText, { depth: 3 }, () => '-')
+    const colors: Record<string, string> = { high: '#18a058', medium: '#f0a020', low: '#d03050' }
+    const color = colors[row.ai_confidence] || '#888'
+    return h(NTag, { size: 'small', bordered: false, color: { textColor: '#fff', color } }, () => row.ai_confidence?.toUpperCase() || '-')
+  } },
+  { title: '操作', key: 'action', width: 260, fixed: 'right' as const, render: (row: Finding) => h(NSpace, { size: 4 }, () => [
     row.assignee_id
       ? h(NButton, { size: 'tiny', type: 'warning', onClick: () => openAssignDialog(row) }, { default: () => '改派' })
       : h(NButton, { size: 'tiny', type: 'primary', onClick: () => openAssignDialog(row) }, { default: () => '分配' }),
     row.assignee_id
       ? h(NButton, { size: 'tiny', type: 'error', onClick: () => handleUnassign(row) }, { default: () => '取消' })
       : null,
+    h(NButton, { size: 'tiny', type: 'info', loading: !!reanalyzingIds.value[row.id], onClick: () => handleReanalyzeSingle(row) }, { default: () => 'AI重试' }),
   ].filter(Boolean) as any) },
   { title: '日期', key: 'commit_date', width: 170, render: (row: Finding) => fmtDate(row.commit_date) },
   { title: 'Commit', key: 'commit_sha', width: 100, ellipsis: { tooltip: true }, render: (row: Finding) => h(NTag, { size: 'small', bordered: false }, () => row.commit_sha?.slice(0, 8) || '') },
@@ -378,6 +395,8 @@ const assignTarget = ref<Finding | null>(null)
 const assigning = ref(false)
 const exporting = ref(false)
 const autoAssigning = ref(false)
+const reanalyzing = ref(false)
+const reanalyzingIds = ref<Record<number, boolean>>({})
 const showExportBatchModal = ref(false)
 const exportBatchId = ref<number | null>(null)
 const assignForm = ref<{ assignee_id: number | null; note: string; mode: string }>({
@@ -452,6 +471,39 @@ async function submitAssign() {
     assigning.value = false
   }
 }
+async function handleReanalyzeSingle(row: Finding) {
+  reanalyzingIds.value[row.id] = true
+  try {
+    const res = await invoke<{ analyzed: number; fp_count: number; assigned_count: number }>('analyze_single_finding', { findingId: row.id })
+    const verdict = res.fp_count > 0 ? '预测误报' : '预测真泄露'
+    window.$message?.success(`#${row.id} AI 重试完成：${verdict}${res.assigned_count ? '，已推荐分配人' : ''}`)
+    await store.loadFindings()
+  } catch (e: any) {
+    window.$message?.error(e.message || 'AI 重试失败')
+  } finally {
+    delete reanalyzingIds.value[row.id]
+  }
+}
+
+async function handleReanalyze() {
+  const batchId = store.filterBatchId
+  if (!batchId) { window.$message?.warning('请先选择批次'); return }
+  reanalyzing.value = true
+  try {
+    const res = await invoke<{ analyzed: number; fp_count: number; assigned_count: number }>('analyze_findings_batch', { batchId, unanalyzedOnly: true })
+    if (res.analyzed === 0) {
+      window.$message?.info('当前批次没有待补跑的 HIGH/MEDIUM 记录')
+    } else {
+      window.$message?.success(`AI 补跑完成：分析 ${res.analyzed} 条，预测误报 ${res.fp_count} 条，推荐分配 ${res.assigned_count} 条`)
+    }
+    await store.loadFindings()
+  } catch (e: any) {
+    window.$message?.error(e.message || 'AI 补跑失败')
+  } finally {
+    reanalyzing.value = false
+  }
+}
+
 async function handleAutoAssign() {
   const batchId = store.filterBatchId
   if (!batchId) { window.$message?.warning('请先选择批次'); return }
