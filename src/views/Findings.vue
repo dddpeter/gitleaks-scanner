@@ -265,6 +265,7 @@ import {
 } from 'naive-ui'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { invoke } from '@tauri-apps/api/core'
+import { open } from '@tauri-apps/plugin-shell'
 import { useFindingsStore, type Finding } from '../stores/findings'
 import SeverityBadge from '../components/SeverityBadge.vue'
 import { SEVERITY_COLORS } from '../components/severityColors'
@@ -322,7 +323,7 @@ const columns = [
   { title: '文件', key: 'file_path', width: 280, ellipsis: { tooltip: true } },
   { title: '行号', key: 'start_line', width: 70, align: 'right' as const },
   { title: '项目', key: 'project_name', width: 160, ellipsis: { tooltip: true }, sorter: 'default' as const },
-  { title: 'Git URL', key: 'git_url', width: 120, ellipsis: { tooltip: true }, render: (row: Finding) => row.git_url ? h('a', { href: row.git_url, target: '_blank', rel: 'noopener noreferrer', style: `color: ${linkColor.value}; text-decoration: none` }, [h(NIcon, { size: 14, style: 'vertical-align: middle' }, () => h(LinkOutline)), ' 打开']) : h(NText, { depth: 3 }, () => '-') },
+  { title: 'Git URL', key: 'git_url', width: 120, ellipsis: { tooltip: true }, render: (row: Finding) => row.git_url ? h('span', { style: `color: ${linkColor.value}; cursor: pointer; text-decoration: none`, onClick: (e: any) => { e.stopPropagation(); open(row.git_url); navigator.clipboard.writeText(row.git_url).then(() => window.$message?.success('已复制并打开链接')).catch(() => {}) } }, [h(NIcon, { size: 14, style: 'vertical-align: middle' }, () => h(LinkOutline)), ' 打开']) : h(NText, { depth: 3 }, () => '-') },
   { title: 'Secret', key: 'secret', width: 160, ellipsis: { tooltip: true }, render: (row: Finding) => maskSecret(row.secret) },
   { title: '作者', key: 'author', width: 120, ellipsis: { tooltip: true } },
   { title: '团队', key: 'team_name', width: 150, ellipsis: { tooltip: true }, render: (row: any) => h(NTag, { size: 'small', bordered: false, type: row.team_name ? 'info' : 'default' }, { default: () => row.team_name || '-' }) },
@@ -333,7 +334,7 @@ const columns = [
     const color = colors[row.ai_confidence] || '#888'
     return h(NTag, { size: 'small', bordered: false, color: { textColor: '#fff', color } }, () => row.ai_confidence?.toUpperCase() || '-')
   } },
-  { title: '操作', key: 'action', width: 260, fixed: 'right' as const, render: (row: Finding) => h(NSpace, { size: 4 }, () => [
+  { title: '操作', key: 'action', width: 260, fixed: 'right' as const, render: (row: Finding) => h(NSpace, { size: 4, onClick: (e: any) => e.stopPropagation() }, () => [
     row.assignee_id
       ? h(NButton, { size: 'tiny', type: 'warning', onClick: () => openAssignDialog(row) }, { default: () => '改派' })
       : h(NButton, { size: 'tiny', type: 'primary', onClick: () => openAssignDialog(row) }, { default: () => '分配' }),
