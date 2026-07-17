@@ -177,7 +177,7 @@ const darkOverrides: GlobalThemeOverrides = {
     tableColor: '#0F2540',
     inputColor: '#0F2540',
     actionColor: '#0F2540',
-    // 暗色模式文字色阶（A 方案 · 2026-06-29 17:28 · maintainer拍板）
+    // 暗色模式文字色阶（A 方案 · 2026-06-29 17:28 · maintainer）
     // 之前只设了 1~3，Naive UI 内部 textColor4/5 落到默认 #484F58（接近背景 #0F2540）→ 看不到
     // 现在用类型允许的 1~3 + 冷白替 beige（暖冷冲突修正）
     // textColor4/5 在 Naive UI 类型定义里被注释掉（见 node_modules/.../common/light.mjs），
@@ -503,7 +503,7 @@ code, pre, .mono, .n-code { font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code
   border-color: rgba(251, 191, 36, 0.3) !important;
 }
 
-/* 暗色模式：取消马卡龙 5 色渐变背景（A 方案 · 2026-06-29 17:28 · maintainer拍板）
+/* 暗色模式：取消马卡龙 5 色渐变背景（A 方案 · 2026-06-29 17:28 · maintainer）
    原因：彩色透明渐变 + 深蓝底色叠加后，对比度被双重压低到 < 1.5:1（WCAG AA 要求 4.5:1）
    修复：所有卡片统一实色背景 + 品牌色边框，文字色独立于背景层（见上面 .is-dark .n-card 块）
    亮色模式马卡龙保留不动，maintainer说亮色 OK */
