@@ -1,0 +1,6 @@
+dist
+node_modules
+src-tauri/target
+pnpm-lock.yaml
+package-lock.json
+Cargo.lock

@@ -1,7 +1,6 @@
-use crate::AppState;
 use crate::scanner;
+use crate::AppState;
 use serde_json::{json, Value};
-use tauri::State;
 
 #[tauri::command]
 pub async fn get_fp_rules(state: tauri::State<'_, AppState>) -> Result<Value, String> {
@@ -19,14 +18,21 @@ pub async fn add_fp_rule(
 ) -> Result<(), String> {
     if is_builtin == 1 {
         let rules = state.db.get_fp_rules()?;
-        if let Some(rule) = rules.iter().find(|r| r["name"].as_str() == Some(&name) && r["is_builtin"].as_i64() == Some(1)) {
+        if let Some(rule) = rules
+            .iter()
+            .find(|r| r["name"].as_str() == Some(&name) && r["is_builtin"].as_i64() == Some(1))
+        {
             let id = rule["id"].as_i64().unwrap_or(0);
-            state.db.update_fp_rule(id, &description, &pattern, &severity)
+            state
+                .db
+                .update_fp_rule(id, &description, &pattern, &severity)
         } else {
             Err("Built-in rule not found".to_string())
         }
     } else {
-        state.db.add_fp_rule(&name, &description, &pattern, &severity)
+        state
+            .db
+            .add_fp_rule(&name, &description, &pattern, &severity)
     }
 }
 
@@ -36,7 +42,11 @@ pub async fn delete_fp_rule(state: tauri::State<'_, AppState>, id: i64) -> Resul
 }
 
 #[tauri::command]
-pub async fn toggle_fp_rule(state: tauri::State<'_, AppState>, id: i64, enabled: i64) -> Result<(), String> {
+pub async fn toggle_fp_rule(
+    state: tauri::State<'_, AppState>,
+    id: i64,
+    enabled: i64,
+) -> Result<(), String> {
     state.db.toggle_fp_rule(id, enabled)
 }
 

@@ -1,6 +1,5 @@
 use crate::AppState;
 use serde_json::{json, Value};
-use tauri::State;
 
 #[tauri::command]
 pub async fn get_findings(
@@ -14,7 +13,16 @@ pub async fn get_findings(
     keyword: Option<String>,
     batch_id: Option<i64>,
 ) -> Result<Value, String> {
-    state.db.get_findings(page, page_size, severity, project_id, rule_id.as_deref(), status.as_deref(), keyword.as_deref(), batch_id)
+    state.db.get_findings(
+        page,
+        page_size,
+        severity,
+        project_id,
+        rule_id.as_deref(),
+        status.as_deref(),
+        keyword.as_deref(),
+        batch_id,
+    )
 }
 
 #[tauri::command]
@@ -31,18 +39,12 @@ pub async fn update_finding_status(
     fp_rule: Option<String>,
 ) -> Result<(), String> {
     match status.as_str() {
-        "false_positive" => {
-            state.db.batch_mark_fp(vec![id], "false_positive", fp_rule.as_deref())
-        }
-        "confirmed" => {
-            state.db.update_finding_reviewed(id, 1)
-        }
-        "ignored" => {
-            state.db.update_finding_reviewed(id, 2)
-        }
-        "open" => {
-            state.db.update_finding_reviewed(id, 0)
-        }
+        "false_positive" => state
+            .db
+            .batch_mark_fp(vec![id], "false_positive", fp_rule.as_deref()),
+        "confirmed" => state.db.update_finding_reviewed(id, 1),
+        "ignored" => state.db.update_finding_reviewed(id, 2),
+        "open" => state.db.update_finding_reviewed(id, 0),
         _ => Err(format!("Unknown status: {}", status)),
     }
 }

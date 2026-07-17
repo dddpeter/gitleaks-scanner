@@ -2,7 +2,7 @@
 name = "gitleaks-scanner"
 version = "0.1.0"
 description = "Gitleaks credential leak scanner with GUI"
-authors = ["Peter"]
+authors = ["Peter Lee <dddpeter@126.com>"]
 license = "MIT"
 edition = "2021"
 rust-version = "1.77.2"

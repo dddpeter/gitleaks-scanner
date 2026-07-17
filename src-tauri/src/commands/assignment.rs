@@ -1,8 +1,6 @@
 use crate::AppState;
-use crate::config;
-use serde_json::{json, Value};
-use tauri::State;
 use rusqlite::params;
+use serde_json::{json, Value};
 
 #[tauri::command]
 pub async fn get_scan_batches(state: tauri::State<'_, AppState>) -> Result<Value, String> {
@@ -10,7 +8,9 @@ pub async fn get_scan_batches(state: tauri::State<'_, AppState>) -> Result<Value
 }
 
 #[tauri::command]
-pub async fn list_team_members_with_email(state: tauri::State<'_, AppState>) -> Result<Value, String> {
+pub async fn list_team_members_with_email(
+    state: tauri::State<'_, AppState>,
+) -> Result<Value, String> {
     let list = state.db.list_team_members_with_email()?;
     Ok(json!(list))
 }
@@ -24,7 +24,9 @@ pub async fn assign_finding_cmd(
     assigned_by: Option<String>,
 ) -> Result<(), String> {
     let by = assigned_by.unwrap_or_default();
-    state.db.assign_finding(finding_id, assignee_id, note.as_deref(), &by)
+    state
+        .db
+        .assign_finding(finding_id, assignee_id, note.as_deref(), &by)
 }
 
 #[tauri::command]
@@ -37,7 +39,9 @@ pub async fn batch_assign_findings_cmd(
     mode: String,
 ) -> Result<usize, String> {
     let by = assigned_by.unwrap_or_default();
-    state.db.batch_assign_findings(finding_ids, assignee_id, note.as_deref(), &by, &mode)
+    state
+        .db
+        .batch_assign_findings(finding_ids, assignee_id, note.as_deref(), &by, &mode)
 }
 
 #[tauri::command]
@@ -58,9 +62,7 @@ pub async fn get_assignment_cmd(
 }
 
 #[tauri::command]
-pub async fn list_team_defaults(
-    state: tauri::State<'_, AppState>,
-) -> Result<Value, String> {
+pub async fn list_team_defaults(state: tauri::State<'_, AppState>) -> Result<Value, String> {
     let rows = state.db.list_team_defaults()?;
     Ok(json!(rows))
 }
@@ -71,7 +73,9 @@ pub async fn get_team_default(
     team_name: String,
 ) -> Result<Value, String> {
     let rows = state.db.list_team_defaults()?;
-    let matched = rows.into_iter().find(|r| r["team_name"].as_str() == Some(&team_name));
+    let matched = rows
+        .into_iter()
+        .find(|r| r["team_name"].as_str() == Some(&team_name));
     Ok(json!(matched))
 }
 
@@ -82,7 +86,9 @@ pub async fn upsert_team_default(
     assignee_id: i64,
     note: Option<String>,
 ) -> Result<(), String> {
-    state.db.upsert_team_default(&team_name, assignee_id, note.as_deref())
+    state
+        .db
+        .upsert_team_default(&team_name, assignee_id, note.as_deref())
 }
 
 #[tauri::command]
@@ -110,7 +116,7 @@ pub async fn export_assignments_xlsx(
     save_dir: String,
     batch_id: i64,
 ) -> Result<Value, String> {
-    use rust_xlsxwriter::{Workbook, Format, FormatAlign, FormatBorder};
+    use rust_xlsxwriter::{Format, FormatAlign, FormatBorder, Workbook};
     use std::collections::BTreeMap;
 
     let date_str = chrono::Local::now().format("%Y%m%d").to_string();
@@ -118,25 +124,37 @@ pub async fn export_assignments_xlsx(
     let conn = state.db.conn.lock().map_err(|e| e.to_string())?;
 
     let team_defaults: BTreeMap<String, String> = {
-        let mut s = conn.prepare(
-            "SELECT tda.team_name, tm.nick_name \
+        let mut s = conn
+            .prepare(
+                "SELECT tda.team_name, tm.nick_name \
              FROM team_default_assignees tda \
-             JOIN team_members tm ON tda.assignee_id = tm.id"
-        ).map_err(|e| e.to_string())?;
-        let x = s.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        }).map_err(|e| e.to_string())?
-          .collect::<Result<BTreeMap<_, _>, _>>()
-          .map_err(|e| e.to_string())?;
+             JOIN team_members tm ON tda.assignee_id = tm.id",
+            )
+            .map_err(|e| e.to_string())?;
+        let x = s
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<BTreeMap<_, _>, _>>()
+            .map_err(|e| e.to_string())?;
         x
     };
 
     #[derive(Clone)]
     struct Row {
-        sv_name: String, sys_name: String, git_url: String,
-        rule_id: String, severity: String, file_path: String, start_line: i64,
-        commit_sha: String, commit_date: String, commit_msg: String,
-        secret: String, note: String,
+        sv_name: String,
+        sys_name: String,
+        git_url: String,
+        rule_id: String,
+        severity: String,
+        file_path: String,
+        start_line: i64,
+        commit_sha: String,
+        commit_date: String,
+        commit_msg: String,
+        secret: String,
+        note: String,
         team_name: String,
         author: String,
         author_email: String,
@@ -157,27 +175,29 @@ pub async fn export_assignments_xlsx(
              LEFT JOIN team_members tm_assignee ON a.assignee_id = tm_assignee.id \
              WHERE f.batch_id = ?1 AND f.is_false_positive = 0"
         ).map_err(|e| e.to_string())?;
-        let result = s.query_map(params![batch_id], |row| {
-            Ok(Row {
-                sv_name: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                sys_name: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                git_url: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                rule_id: row.get::<_, String>(4)?,
-                severity: row.get::<_, String>(5)?,
-                file_path: row.get::<_, String>(6)?,
-                start_line: row.get::<_, i64>(7)?,
-                commit_sha: row.get::<_, String>(8)?,
-                commit_date: row.get::<_, String>(9)?,
-                commit_msg: row.get::<_, String>(10)?,
-                secret: row.get::<_, String>(11)?,
-                note: row.get::<_, String>(12)?,
-                team_name: row.get::<_, Option<String>>(13)?.unwrap_or_default(),
-                author: row.get::<_, String>(14)?,
-                author_email: row.get::<_, Option<String>>(15)?.unwrap_or_default(),
+        let result = s
+            .query_map(params![batch_id], |row| {
+                Ok(Row {
+                    sv_name: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    sys_name: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    git_url: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    rule_id: row.get::<_, String>(4)?,
+                    severity: row.get::<_, String>(5)?,
+                    file_path: row.get::<_, String>(6)?,
+                    start_line: row.get::<_, i64>(7)?,
+                    commit_sha: row.get::<_, String>(8)?,
+                    commit_date: row.get::<_, String>(9)?,
+                    commit_msg: row.get::<_, String>(10)?,
+                    secret: row.get::<_, String>(11)?,
+                    note: row.get::<_, String>(12)?,
+                    team_name: row.get::<_, Option<String>>(13)?.unwrap_or_default(),
+                    author: row.get::<_, String>(14)?,
+                    author_email: row.get::<_, Option<String>>(15)?.unwrap_or_default(),
+                })
             })
-        }).map_err(|e| e.to_string())?
-          .collect::<Result<Vec<_>, _>>()
-          .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
         result
     };
     drop(conn);
@@ -192,18 +212,39 @@ pub async fn export_assignments_xlsx(
     }
 
     let headers = [
-        "序号", "项目名", "系统名称", "Git 仓库地址", "泄露数量", "规则", "严重级别",
-        "文件路径", "行号", "责任人", "责任人邮箱", "Commit", "日期", "匹配内容",
-        "泄露密文", "是否解决", "解决人", "备注", "所属团队",
+        "序号",
+        "项目名",
+        "系统名称",
+        "Git 仓库地址",
+        "泄露数量",
+        "规则",
+        "严重级别",
+        "文件路径",
+        "行号",
+        "责任人",
+        "责任人邮箱",
+        "Commit",
+        "日期",
+        "匹配内容",
+        "泄露密文",
+        "是否解决",
+        "解决人",
+        "备注",
+        "所属团队",
     ];
 
     let mut output_paths: Vec<String> = Vec::new();
     std::fs::create_dir_all(&save_dir).ok();
 
-    let col_widths = [6.0, 24.0, 16.0, 50.0, 8.0, 18.0, 10.0, 40.0, 6.0, 12.0, 22.0, 10.0, 20.0, 30.0, 30.0, 8.0, 12.0, 20.0, 20.0];
+    let col_widths = [
+        6.0, 24.0, 16.0, 50.0, 8.0, 18.0, 10.0, 40.0, 6.0, 12.0, 22.0, 10.0, 20.0, 30.0, 30.0, 8.0,
+        12.0, 20.0, 20.0,
+    ];
 
     for (team_name, team_rows) in &grouped {
-        if team_name.is_empty() { continue; }
+        if team_name.is_empty() {
+            continue;
+        }
         let mut wb = Workbook::new();
         let sheet = wb.add_worksheet();
         sheet.set_name("泄露详情明细").map_err(|e| e.to_string())?;
@@ -215,10 +256,14 @@ pub async fn export_assignments_xlsx(
             .set_border(FormatBorder::Thin);
 
         for (i, h) in headers.iter().enumerate() {
-            sheet.write_string_with_format(0, i as u16, *h, &header_fmt).map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(0, i as u16, *h, &header_fmt)
+                .map_err(|e| e.to_string())?;
         }
         for (i, w) in col_widths.iter().enumerate() {
-            sheet.set_column_width(i as u16, *w).map_err(|e| e.to_string())?;
+            sheet
+                .set_column_width(i as u16, *w)
+                .map_err(|e| e.to_string())?;
         }
 
         let cell_fmt = Format::new().set_border(FormatBorder::Thin).set_text_wrap();
@@ -226,29 +271,68 @@ pub async fn export_assignments_xlsx(
         let mut seq: u32 = 1;
 
         for r in team_rows {
-            let resolver = team_defaults.get(team_name)
+            let resolver = team_defaults
+                .get(team_name)
                 .cloned()
                 .unwrap_or_else(|| r.author.clone());
 
-            sheet.write_string_with_format(row_idx, 0, &seq.to_string(), &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 1, &r.sv_name, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 2, &r.sys_name, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 3, &r.git_url, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 4, "1", &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 5, &r.rule_id, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 6, &r.severity.to_uppercase(), &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 7, &r.file_path, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_number_with_format(row_idx, 8, r.start_line as f64, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 9, &r.author, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 10, &r.author_email, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 11, &r.commit_sha, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 12, &r.commit_date, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 13, &r.commit_msg, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 14, &r.secret, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 15, "", &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 16, &resolver, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 17, &r.note, &cell_fmt).map_err(|e| e.to_string())?;
-            sheet.write_string_with_format(row_idx, 18, team_name, &cell_fmt).map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 0, seq.to_string(), &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 1, &r.sv_name, &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 2, &r.sys_name, &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 3, &r.git_url, &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 4, "1", &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 5, &r.rule_id, &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 6, r.severity.to_uppercase(), &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 7, &r.file_path, &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_number_with_format(row_idx, 8, r.start_line as f64, &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 9, &r.author, &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 10, &r.author_email, &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 11, &r.commit_sha, &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 12, &r.commit_date, &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 13, &r.commit_msg, &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 14, &r.secret, &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 15, "", &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 16, &resolver, &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 17, &r.note, &cell_fmt)
+                .map_err(|e| e.to_string())?;
+            sheet
+                .write_string_with_format(row_idx, 18, team_name, &cell_fmt)
+                .map_err(|e| e.to_string())?;
             row_idx += 1;
             seq += 1;
         }

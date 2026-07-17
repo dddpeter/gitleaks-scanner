@@ -10,7 +10,7 @@ fn escape_csv(field: &str) -> String {
     if field.contains(',')
         || field.contains('"')
         || field.contains('\n')
-        || field.starts_with(|c: char| matches!(c, '=' | '+' | '-' | '@'))
+        || field.starts_with(['=', '+', '-', '@'])
     {
         format!("\"{}\"", field.replace('"', "\"\""))
     } else {
@@ -143,9 +143,10 @@ pub async fn generate_report(
     let finished_at = batch["finished_at"].as_str().unwrap_or("-");
 
     // Fetch all findings for this batch once (shared by CSV & HTML)
-    let findings_result = state
-        .db
-        .get_findings(1, 100000, None, None, None, None, None, Some(batch_id))?;
+    let findings_result =
+        state
+            .db
+            .get_findings(1, 100000, None, None, None, None, None, Some(batch_id))?;
     let findings = findings_result["data"]
         .as_array()
         .cloned()
@@ -171,11 +172,7 @@ pub async fn generate_report(
     }
 }
 
-fn generate_csv(
-    report_dir: &str,
-    batch_id: i64,
-    findings: &[Value],
-) -> Result<String, String> {
+fn generate_csv(report_dir: &str, batch_id: i64, findings: &[Value]) -> Result<String, String> {
     let mut csv = "Project,RuleID,Severity,File,Line,Secret,Author,Status\n".to_string();
     for f in findings {
         let status = if f["is_false_positive"].as_i64() == Some(1) {
@@ -192,7 +189,7 @@ fn generate_csv(
             escape_csv(f["severity"].as_str().unwrap_or("")),
             escape_csv(f["file_path"].as_str().unwrap_or("")),
             f["start_line"],
-            escape_csv(f["secret"].as_str().unwrap_or("")),
+            escape_csv(&mask_secret(f["secret"].as_str().unwrap_or("").to_string())),
             escape_csv(f["author"].as_str().unwrap_or("")),
             status,
         ));
@@ -245,10 +242,7 @@ fn generate_html(
         .replace("{fp_count}", &data.fp_count.to_string())
         .replace("{confirmed_count}", &data.confirmed_count.to_string())
         .replace("{valid}", &valid.to_string())
-        .replace(
-            "{projects_len}",
-            &data.project_counts.len().to_string(),
-        )
+        .replace("{projects_len}", &data.project_counts.len().to_string())
         .replace("{project_rows}", &project_rows)
         .replace("{rows}", &data.html_rows);
 
@@ -256,4 +250,45 @@ fn generate_html(
     std::fs::write(&path, &html).map_err(|e| e.to_string())?;
 
     Ok(html)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_csv_plain_field_unchanged() {
+        assert_eq!(escape_csv("hello"), "hello");
+        assert_eq!(escape_csv("AKIAEXAMPLE1234"), "AKIAEXAMPLE1234");
+    }
+
+    #[test]
+    fn escape_csv_comma_triggers_quoting() {
+        assert_eq!(escape_csv("a,b"), "\"a,b\"");
+    }
+
+    #[test]
+    fn escape_csv_quote_doubled_and_wrapped() {
+        // Embedded quotes must be doubled per RFC 4180.
+        assert_eq!(escape_csv("she said \"hi\""), "\"she said \"\"hi\"\"\"");
+    }
+
+    #[test]
+    fn escape_csv_newline_triggers_quoting() {
+        assert_eq!(escape_csv("line1\nline2"), "\"line1\nline2\"");
+    }
+
+    #[test]
+    fn escape_csv_formula_injection_prefixes_quoted() {
+        // CSV/formula injection: =, +, -, @ must be neutralised.
+        assert_eq!(escape_csv("=CMD|' /C calc'!A1"), "\"=CMD|' /C calc'!A1\"");
+        assert_eq!(escape_csv("+1+1"), "\"+1+1\"");
+        assert_eq!(escape_csv("-1-1"), "\"-1-1\"");
+        assert_eq!(escape_csv("@SUM(A1)"), "\"@SUM(A1)\"");
+    }
+
+    #[test]
+    fn escape_csv_empty_field_unchanged() {
+        assert_eq!(escape_csv(""), "");
+    }
 }

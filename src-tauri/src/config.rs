@@ -5,7 +5,12 @@ use serde_json::Value;
 pub fn app_home() -> String {
     dirs::home_dir()
         .map(|h| h.join(".gitleaks-scanner").to_string_lossy().to_string())
-        .unwrap_or_else(|| "/works/scan_workspace".to_string())
+        .unwrap_or_else(|| {
+            std::env::temp_dir()
+                .join("gitleaks-scanner")
+                .to_string_lossy()
+                .to_string()
+        })
 }
 
 /// Default settings with fallback values
@@ -26,7 +31,7 @@ impl Default for AppConfig {
         Self {
             scan_workspace: format!("{}/workspace", home),
             report_dir: format!("{}/reports", home),
-            sonar_scanner: "/data/devsoft/sonar-scanner-8.0.1.6346-linux-x64/bin/sonar-scanner".to_string(),
+            sonar_scanner: "sonar-scanner".to_string(),
             gitleaks_path: "gitleaks".to_string(),
             concurrency: 4,
             default_mode: "full".to_string(),
@@ -42,9 +47,7 @@ impl AppConfig {
         let mut cfg = Self::default();
         let stmt = conn.prepare("SELECT key, value FROM settings").ok();
         if let Some(mut s) = stmt {
-            let rows = s.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            });
+            let rows = s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)));
             if let Ok(rows) = rows {
                 for row in rows.flatten() {
                     let (k, v) = row;
@@ -81,7 +84,10 @@ pub fn read_env_file(path: &str) -> Result<Value, String> {
             continue;
         }
         if let Some((key, value)) = line.split_once('=') {
-            map.insert(key.trim().to_string(), Value::String(value.trim().to_string()));
+            map.insert(
+                key.trim().to_string(),
+                Value::String(value.trim().to_string()),
+            );
         }
     }
     Ok(Value::Object(map))

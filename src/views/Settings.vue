@@ -109,9 +109,9 @@ const aiTestResult = ref('')
 const aiTestOk = ref(false)
 
 const settings = ref({
-  scan_workspace: '/works/scan_workspace',
-  report_dir: '/works/scanner_report',
-  sonar_scanner: '/data/devsoft/sonar-scanner-8.0.1.6346-linux-x64/bin/sonar-scanner',
+  scan_workspace: '',
+  report_dir: '',
+  sonar_scanner: '',
   gitleaks_path: 'gitleaks',
   concurrency: 4,
   default_mode: 'full',

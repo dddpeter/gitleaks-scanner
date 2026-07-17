@@ -32,3 +32,21 @@ src-tauri/gen/
 
 # OS
 Thumbs.db
+
+# Secrets & local runtime data — never commit credentials or local databases
+.env
+.env.local
+.env.*.local
+*.db
+*.sqlite
+*.sqlite3
+scanner_app.db
+
+# Local scan workspace & generated reports (runtime artifacts, not source)
+/scan_workspace/
+/reports/
+/workspace/
+
+# Local agent/IDE workspace files
+/.zcode/
+

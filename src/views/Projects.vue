@@ -68,6 +68,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, h } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { open } from '@tauri-apps/plugin-dialog'
 import { NCard, NButton, NSpace, NInput, NDataTable, NSwitch, NText, NIcon, NModal, NForm, NFormItem, NSelect, NTag, useMessage } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import { FolderOpenOutline, ServerOutline, LockClosedOutline, LockOpenOutline, AddOutline, RefreshOutline } from '@vicons/ionicons5'
@@ -188,9 +189,14 @@ async function handleCsvUpload(e: Event) {
 }
 
 async function importDb() {
+  const selected = await open({
+    multiple: false,
+    filters: [{ name: 'SQLite DB', extensions: ['db', 'sqlite', 'sqlite3'] }],
+  })
+  if (!selected) return
   try {
-    const result = await invoke<{ imported: number }>('import_projects_db', { dbPath: '/works/scan_workspace/repos.db' })
-    msg.success(`从 repos.db 导入 ${result.imported} 个项目`)
+    const result = await invoke<{ imported: number }>('import_projects_db', { dbPath: selected })
+    msg.success(`导入 ${result.imported} 个项目`)
     await fetchProjects()
   } catch (err: any) {
     msg.error(`导入失败: ${err}`)

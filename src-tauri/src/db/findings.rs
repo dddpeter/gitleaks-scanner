@@ -6,7 +6,14 @@ use super::{classify_severity, Database};
 impl Database {
     // ========== Findings ==========
 
-    pub fn insert_findings(&self, batch_id: i64, task_id: i64, project_id: i64, findings: &[Value], fp_rules: &[Value]) -> Result<i64, String> {
+    pub fn insert_findings(
+        &self,
+        batch_id: i64,
+        task_id: i64,
+        project_id: i64,
+        findings: &[Value],
+        fp_rules: &[Value],
+    ) -> Result<i64, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut inserted = 0i64;
 
@@ -16,19 +23,23 @@ impl Database {
                 "SELECT rule_id, file_path, start_line, is_false_positive, fp_rule, reviewed \
                  FROM findings WHERE project_id=?1 AND (is_false_positive=1 OR reviewed=1) ORDER BY id DESC"
             ).map_err(|e| e.to_string())?;
-            let rows = hist_stmt.query_map(params![project_id], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, i64>(5)?,
-                ))
-            }).map_err(|e| e.to_string())?;
+            let rows = hist_stmt
+                .query_map(params![project_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, i64>(5)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
             for r in rows {
-                let (rule_id, file_path, start_line, is_fp, fp_rule, reviewed) = r.map_err(|e| e.to_string())?;
-                h.entry((rule_id, file_path, start_line)).or_insert((is_fp, fp_rule, reviewed));
+                let (rule_id, file_path, start_line, is_fp, fp_rule, reviewed) =
+                    r.map_err(|e| e.to_string())?;
+                h.entry((rule_id, file_path, start_line))
+                    .or_insert((is_fp, fp_rule, reviewed));
             }
             h
         };
@@ -71,7 +82,9 @@ impl Database {
             }
 
             let mut reviewed = 0i64;
-            if let Some(&(h_is_fp, _, h_reviewed)) = history.get(&(rule_id.to_string(), file_path.to_string(), start_line)) {
+            if let Some(&(h_is_fp, _, h_reviewed)) =
+                history.get(&(rule_id.to_string(), file_path.to_string(), start_line))
+            {
                 if h_is_fp == 1 {
                     continue;
                 }
@@ -81,7 +94,9 @@ impl Database {
             }
 
             stmt.execute(params![
-                task_id, project_id, batch_id,
+                task_id,
+                project_id,
+                batch_id,
                 rule_id,
                 severity,
                 file_path,
@@ -96,7 +111,8 @@ impl Database {
                 is_fp,
                 fp_rule_name,
                 reviewed,
-            ]).map_err(|e| e.to_string())?;
+            ])
+            .map_err(|e| e.to_string())?;
             inserted += 1;
         }
         // valid_count = inserted - FP count
@@ -129,9 +145,7 @@ impl Database {
              LEFT JOIN assignments a ON f.id=a.finding_id \
              LEFT JOIN team_members tm_assignee ON a.assignee_id=tm_assignee.id WHERE 1=1"
         );
-        let mut count_sql = String::from(
-            "SELECT COUNT(*) FROM findings f WHERE 1=1"
-        );
+        let mut count_sql = String::from("SELECT COUNT(*) FROM findings f WHERE 1=1");
         let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
 
         // Severity filter (parameterized IN clause)
@@ -193,8 +207,11 @@ impl Database {
         }
 
         // Count query
-        let param_refs_count: Vec<&dyn rusqlite::types::ToSql> = param_values.iter().map(|p| p.as_ref()).collect();
-        let total: i64 = conn.query_row(&count_sql, param_refs_count.as_slice(), |r| r.get(0)).unwrap_or(0);
+        let param_refs_count: Vec<&dyn rusqlite::types::ToSql> =
+            param_values.iter().map(|p| p.as_ref()).collect();
+        let total: i64 = conn
+            .query_row(&count_sql, param_refs_count.as_slice(), |r| r.get(0))
+            .unwrap_or(0);
 
         // Data query
         let offset = (page - 1) * page_size;
@@ -204,46 +221,49 @@ impl Database {
         ));
 
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let param_refs: Vec<&dyn rusqlite::types::ToSql> = param_values.iter().map(|p| p.as_ref()).collect();
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> =
+            param_values.iter().map(|p| p.as_ref()).collect();
 
-        let rows = stmt.query_map(param_refs.as_slice(), |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "task_id": row.get::<_, i64>(1)?,
-                "project_id": row.get::<_, i64>(2)?,
-                "batch_id": row.get::<_, i64>(3)?,
-                "rule_id": row.get::<_, String>(4)?,
-                "severity": row.get::<_, String>(5)?,
-                "file_path": row.get::<_, String>(6)?,
-                "start_line": row.get::<_, i64>(7)?,
-                "end_line": row.get::<_, i64>(8)?,
-                "secret": row.get::<_, String>(9)?,
-                "author": row.get::<_, String>(10)?,
-                "commit_sha": row.get::<_, String>(11)?,
-                "commit_date": row.get::<_, String>(12)?,
-                "commit_msg": row.get::<_, String>(13)?,
-                "entropy": row.get::<_, f64>(14)?,
-                "is_false_positive": row.get::<_, i64>(15)?,
-                "fp_rule": row.get::<_, String>(16)?,
-                "reviewed": row.get::<_, i64>(17)?,
-                "created_at": row.get::<_, String>(18)?,
-                "manual_team_name": row.get::<_, Option<String>>(19)?,
-                "project_name": row.get::<_, Option<String>>(20)?,
-                "git_url": row.get::<_, Option<String>>(21)?,
-                "team_name": row.get::<_, Option<String>>(22)?,
-                "assignee_id": row.get::<_, Option<i64>>(23)?,
-                "assignee_name": row.get::<_, Option<String>>(24)?,
-                "assignee_email": row.get::<_, Option<String>>(25)?,
-                "assigned_at": row.get::<_, Option<String>>(26)?,
-                "assignment_note": row.get::<_, Option<String>>(27)?,
-                "fp_predicted": row.get::<_, Option<i64>>(28)?,
-                "fp_reason": row.get::<_, String>(29)?,
-                "assignee_predicted": row.get::<_, Option<i64>>(30)?,
-                "ai_confidence": row.get::<_, String>(31)?,
-            }))
-        }).map_err(|e| e.to_string())?
-          .collect::<Result<Vec<_>, _>>()
-          .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(param_refs.as_slice(), |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "task_id": row.get::<_, i64>(1)?,
+                    "project_id": row.get::<_, i64>(2)?,
+                    "batch_id": row.get::<_, i64>(3)?,
+                    "rule_id": row.get::<_, String>(4)?,
+                    "severity": row.get::<_, String>(5)?,
+                    "file_path": row.get::<_, String>(6)?,
+                    "start_line": row.get::<_, i64>(7)?,
+                    "end_line": row.get::<_, i64>(8)?,
+                    "secret": row.get::<_, String>(9)?,
+                    "author": row.get::<_, String>(10)?,
+                    "commit_sha": row.get::<_, String>(11)?,
+                    "commit_date": row.get::<_, String>(12)?,
+                    "commit_msg": row.get::<_, String>(13)?,
+                    "entropy": row.get::<_, f64>(14)?,
+                    "is_false_positive": row.get::<_, i64>(15)?,
+                    "fp_rule": row.get::<_, String>(16)?,
+                    "reviewed": row.get::<_, i64>(17)?,
+                    "created_at": row.get::<_, String>(18)?,
+                    "manual_team_name": row.get::<_, Option<String>>(19)?,
+                    "project_name": row.get::<_, Option<String>>(20)?,
+                    "git_url": row.get::<_, Option<String>>(21)?,
+                    "team_name": row.get::<_, Option<String>>(22)?,
+                    "assignee_id": row.get::<_, Option<i64>>(23)?,
+                    "assignee_name": row.get::<_, Option<String>>(24)?,
+                    "assignee_email": row.get::<_, Option<String>>(25)?,
+                    "assigned_at": row.get::<_, Option<String>>(26)?,
+                    "assignment_note": row.get::<_, Option<String>>(27)?,
+                    "fp_predicted": row.get::<_, Option<i64>>(28)?,
+                    "fp_reason": row.get::<_, String>(29)?,
+                    "assignee_predicted": row.get::<_, Option<i64>>(30)?,
+                    "ai_confidence": row.get::<_, String>(31)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
 
         Ok(json!({ "data": rows, "total": total }))
     }
@@ -251,14 +271,23 @@ impl Database {
     /// Get distinct rule_ids for filter dropdown
     pub fn get_rule_options(&self) -> Result<Vec<String>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let mut stmt = conn.prepare("SELECT DISTINCT rule_id FROM findings ORDER BY rule_id").map_err(|e| e.to_string())?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?
-          .collect::<Result<Vec<_>, _>>()
-          .map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT rule_id FROM findings ORDER BY rule_id")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
         Ok(rows)
     }
 
-    pub fn batch_mark_fp(&self, ids: Vec<i64>, status: &str, fp_rule: Option<&str>) -> Result<(), String> {
+    pub fn batch_mark_fp(
+        &self,
+        ids: Vec<i64>,
+        status: &str,
+        fp_rule: Option<&str>,
+    ) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let is_fp = if status == "false_positive" { 1 } else { 0 };
         let reviewed = 1;
@@ -273,7 +302,9 @@ impl Database {
 
     pub fn batch_mark_confirmed(&self, ids: Vec<i64>) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let mut stmt = conn.prepare("UPDATE findings SET is_false_positive=0, reviewed=1 WHERE id=?1").map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("UPDATE findings SET is_false_positive=0, reviewed=1 WHERE id=?1")
+            .map_err(|e| e.to_string())?;
         for id in &ids {
             stmt.execute(params![id]).map_err(|e| e.to_string())?;
         }
@@ -286,21 +317,32 @@ impl Database {
         conn.execute(
             "UPDATE findings SET reviewed=?1, is_false_positive=?2 WHERE id=?3",
             params![reviewed, is_fp, id],
-        ).map_err(|e| e.to_string())?;
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
 
     pub fn update_finding_team(&self, finding_id: i64, team_name: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let project_id: i64 = conn
-            .query_row("SELECT project_id FROM findings WHERE id=?1", params![finding_id], |r| r.get(0))
+            .query_row(
+                "SELECT project_id FROM findings WHERE id=?1",
+                params![finding_id],
+                |r| r.get(0),
+            )
             .map_err(|e| e.to_string())?;
         if team_name.is_empty() {
-            conn.execute("UPDATE projects SET team_name=NULL WHERE id=?1", params![project_id])
-                .map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE projects SET team_name=NULL WHERE id=?1",
+                params![project_id],
+            )
+            .map_err(|e| e.to_string())?;
         } else {
-            conn.execute("UPDATE projects SET team_name=?1 WHERE id=?2", params![team_name, project_id])
-                .map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE projects SET team_name=?1 WHERE id=?2",
+                params![team_name, project_id],
+            )
+            .map_err(|e| e.to_string())?;
         }
         Ok(())
     }
