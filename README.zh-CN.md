@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./src-tauri/icons/icon.png" alt="Gitleaks Scanner Logo" width="160">
+
 # Gitleaks Scanner
 
 [English](./README.md) | 简体中文
