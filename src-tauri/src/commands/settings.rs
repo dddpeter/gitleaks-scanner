@@ -119,3 +119,11 @@ pub async fn get_team_by_author(
 pub async fn cleanup_no_author(state: tauri::State<'_, AppState>) -> Result<Value, String> {
     state.db.cleanup_no_author()
 }
+
+/// Load curated demo data into an empty database so users can explore the app
+/// without running a real gitleaks scan. No-op (returns an error) if findings
+/// already exist — never clobbers real data.
+#[tauri::command]
+pub async fn load_demo_data(state: tauri::State<'_, AppState>) -> Result<Value, String> {
+    state.db.seed_demo_data()
+}

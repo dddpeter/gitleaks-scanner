@@ -73,6 +73,26 @@ The app stores all of its data under `~/.gitleaks-scanner/`:
 
 See [`.env.example`](./.env.example) for the environment variable template.
 
+### Demo data (optional)
+
+Want to explore the UI without setting up GitLab or running a real scan? The app
+ships with a curated sample dataset (8 projects, 2 scan batches, ~30 findings
+spanning all severities, false positives, AI predictions, and team assignments).
+
+**Option A — one click (recommended):** launch the app, go to **Settings (设置)**,
+click **"加载示例数据"** (Load sample data). It only loads into an empty database
+and never overwrites real data.
+
+**Option B — SQL import (for headless use):**
+
+```bash
+sqlite3 ~/.gitleaks-scanner/scanner_app.db < docs/sample_data.sql
+```
+
+Either way, the dashboard, findings, history comparison, false-positives, and
+reports pages will all have data to show. To reset, delete
+`~/.gitleaks-scanner/scanner_app.db` and restart the app.
+
 ## 📦 Building release packages
 
 ```bash

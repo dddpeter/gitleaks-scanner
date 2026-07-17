@@ -74,6 +74,17 @@
       </n-space>
     </n-card>
 
+    <n-card title="示例数据" size="small">
+      <n-space align="center">
+        <n-button type="primary" size="small" @click="loadDemoData" :loading="loadingDemo">
+          <template #icon><n-icon><DownloadOutline /></n-icon></template>加载示例数据
+        </n-button>
+        <n-text depth="3">
+          向空数据库注入示例项目、扫描批次与约 40 条泄露发现（覆盖各严重度、误报、AI 预测、团队分配），便于快速体验各页面。仅对无 findings 的数据库生效，绝不覆盖真实数据。
+        </n-text>
+      </n-space>
+    </n-card>
+
     <n-card title="团队默认成员配置" size="small">
       <template #header-extra>
         <n-button size="small" @click="loadTeamDefaults">
@@ -94,9 +105,23 @@ import {
   NSelect, NButton, NDataTable, NText, NIcon, useMessage, NTag, NPopconfirm, NSwitch,
 } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
-import { SaveOutline, RefreshOutline } from '@vicons/ionicons5'
+import { SaveOutline, RefreshOutline, DownloadOutline } from '@vicons/ionicons5'
 
 const msg = useMessage()
+
+const loadingDemo = ref(false)
+
+async function loadDemoData() {
+  loadingDemo.value = true
+  try {
+    const result = await invoke<{ projects: number; batches: number; findings: number }>('load_demo_data')
+    msg.success(`已加载示例数据：${result.projects} 个项目、${result.batches} 个批次、${result.findings} 条发现。请刷新各页面查看。`)
+  } catch (err: any) {
+    msg.error(`加载失败：${err}`)
+  } finally {
+    loadingDemo.value = false
+  }
+}
 
 const aiSettings = ref({
   ai_api_base_url: '',

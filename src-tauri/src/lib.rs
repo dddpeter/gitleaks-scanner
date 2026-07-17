@@ -83,6 +83,8 @@ pub fn run() {
             commands::get_all_teams,
             commands::get_team_by_author,
             commands::cleanup_no_author,
+            // Demo data
+            commands::load_demo_data,
             // Assignments
             commands::list_team_members_with_email,
             commands::assign_finding_cmd,

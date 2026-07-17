@@ -4,6 +4,7 @@ use std::sync::Mutex;
 pub mod analysis;
 pub mod assignment;
 pub mod batch;
+pub mod demo;
 pub mod findings;
 pub mod fp_rules;
 pub mod project;
