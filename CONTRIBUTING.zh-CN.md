@@ -14,7 +14,7 @@
 - **Tauri 系统依赖** —— 参见 [Tauri 前置依赖](https://v2.tauri.app/start/prerequisites/)
 
 ```bash
-git clone <仓库地址>
+git clone https://github.com/dddpeter/gitleaks-scanner.git
 cd gitleaks-scanner
 npm install
 npm run tauri dev
@@ -90,7 +90,7 @@ CI 会在每个 PR 上运行相同的检查。
 
 ## 报告 Bug
 
-请创建 [GitHub Issue](../../issues) 并包含：
+请创建 [GitHub Issue](https://github.com/dddpeter/gitleaks-scanner/issues) 并包含：
 
 - 操作系统及版本
 - Gitleaks Scanner 版本

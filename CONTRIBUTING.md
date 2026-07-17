@@ -12,7 +12,7 @@ You'll need:
 - **Tauri system deps** for your OS — see the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
 
 ```bash
-git clone <repo-url>
+git clone https://github.com/dddpeter/gitleaks-scanner.git
 cd gitleaks-scanner
 npm install
 npm run tauri dev
@@ -88,7 +88,7 @@ High-value areas where help is welcome:
 
 ## Reporting bugs
 
-Open a [GitHub issue](../../issues) with:
+Open a [GitHub issue](https://github.com/dddpeter/gitleaks-scanner/issues) with:
 
 - OS + version
 - Gitleaks Scanner version
