@@ -731,7 +731,7 @@ fn build_demo_findings() -> Vec<DemoFinding> {
         f(
             1,
             2,
-            "stripe-api-key",
+            "generic-api-key",
             "payment/lib/stripe.rb",
             27,
             "rk_test_STRIPE_PLACEHOLDER_KEY_0000",
@@ -896,7 +896,7 @@ fn build_demo_findings() -> Vec<DemoFinding> {
         f(
             2,
             2,
-            "stripe-api-key",
+            "generic-api-key",
             "payment/config/stripe.ts",
             11,
             "rk_live_STRIPE_PLACEHOLDER_KEY_1111",
