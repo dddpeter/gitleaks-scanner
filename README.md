@@ -2,6 +2,8 @@
 
 # Gitleaks Scanner
 
+English | [简体中文](./README.zh-CN.md)
+
 A cross-platform desktop GUI for [gitleaks](https://github.com/gitleaks/gitleaks) — scan Git repositories for leaked secrets, triage findings, assign them to teams, and export reports. Built with Tauri 2 (Rust) + Vue 3.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
