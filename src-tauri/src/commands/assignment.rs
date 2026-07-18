@@ -16,6 +16,45 @@ pub async fn list_team_members_with_email(
 }
 
 #[tauri::command]
+pub async fn add_team_member(
+    state: tauri::State<'_, AppState>,
+    user_name: String,
+    nick_name: String,
+    dept_name: String,
+    email: Option<String>,
+) -> Result<i64, String> {
+    state
+        .db
+        .add_team_member(&user_name, &nick_name, &dept_name, email.as_deref())
+}
+
+#[tauri::command]
+pub async fn update_team_member(
+    state: tauri::State<'_, AppState>,
+    id: i64,
+    user_name: String,
+    nick_name: String,
+    dept_name: String,
+    email: Option<String>,
+) -> Result<(), String> {
+    state.db.update_team_member(
+        id,
+        &user_name,
+        &nick_name,
+        &dept_name,
+        email.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub async fn delete_team_member(
+    state: tauri::State<'_, AppState>,
+    id: i64,
+) -> Result<(), String> {
+    state.db.delete_team_member(id)
+}
+
+#[tauri::command]
 pub async fn assign_finding_cmd(
     state: tauri::State<'_, AppState>,
     finding_id: i64,

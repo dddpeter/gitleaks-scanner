@@ -59,6 +59,107 @@ impl Database {
             .map_err(|e| e.to_string())?;
         Ok(json!(teams))
     }
+
+    /// 新增团队成员。user_name 逻辑唯一（用于按提交作者匹配团队），
+    /// 表上没有 UNIQUE 约束，这里显式查重给出友好错误。
+    pub fn add_team_member(
+        &self,
+        user_name: &str,
+        nick_name: &str,
+        dept_name: &str,
+        email: Option<&str>,
+    ) -> Result<i64, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM team_members WHERE user_name = ?1",
+                params![user_name],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if exists > 0 {
+            return Err(format!("用户名已存在：{}", user_name));
+        }
+        conn.execute(
+            "INSERT INTO team_members (user_name, nick_name, dept_name, email) VALUES (?1, ?2, ?3, ?4)",
+            params![user_name, nick_name, dept_name, email.unwrap_or("")],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// 按 id 更新成员。user_name 改动时需保持唯一（排除自身）。
+    pub fn update_team_member(
+        &self,
+        id: i64,
+        user_name: &str,
+        nick_name: &str,
+        dept_name: &str,
+        email: Option<&str>,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let dup: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM team_members WHERE user_name = ?1 AND id <> ?2",
+                params![user_name, id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if dup > 0 {
+            return Err(format!("用户名已存在：{}", user_name));
+        }
+        let updated = conn
+            .execute(
+                "UPDATE team_members SET user_name=?1, nick_name=?2, dept_name=?3, email=?4 WHERE id=?5",
+                params![user_name, nick_name, dept_name, email.unwrap_or(""), id],
+            )
+            .map_err(|e| e.to_string())?;
+        if updated == 0 {
+            return Err(format!("成员不存在：id={}", id));
+        }
+        Ok(())
+    }
+
+    /// 按 id 删除成员。若该成员已被设为某团队的默认负责人或被分配了 finding，
+    /// 外键会阻止删除（team_default_assignees.assignee_id 无 ON DELETE，assignments
+    /// 同理）——此时返回错误提示用户先解除关联。
+    pub fn delete_team_member(&self, id: i64) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        // 删除前检查是否被引用，给出可操作的错误信息。
+        let default_ref: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM team_default_assignees WHERE assignee_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if default_ref > 0 {
+            return Err(format!(
+                "该成员是 {} 个团队的默认负责人，请先在「团队默认负责人」中解除关联",
+                default_ref
+            ));
+        }
+        let assign_ref: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM assignments WHERE assignee_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if assign_ref > 0 {
+            return Err(format!(
+                "该成员已被分配 {} 条泄露发现，请先改派或取消这些分配",
+                assign_ref
+            ));
+        }
+        let deleted = conn
+            .execute("DELETE FROM team_members WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        if deleted == 0 {
+            return Err(format!("成员不存在：id={}", id));
+        }
+        Ok(())
+    }
     pub fn cleanup_no_author(&self) -> Result<Value, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
