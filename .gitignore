@@ -49,4 +49,5 @@ scanner_app.db
 
 # Local agent/IDE workspace files
 /.zcode/
+/.agnes/
 
