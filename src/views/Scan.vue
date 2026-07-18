@@ -248,7 +248,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, h } from 'vue'
+// 显式声明组件名，确保 App.vue 中 keep-alive 的 :include="['Scan']" 能稳定匹配。
+defineOptions({ name: 'Scan' })
+import { ref, computed, onMounted, onActivated, h } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   NCard, NSpace, NGrid, NGi, NForm, NFormItem,
@@ -440,6 +442,14 @@ onMounted(() => {
   scanner.initEventListeners()
   scanner.loadBatches()
   scanner.loadProjects()
+})
+
+// Scan 被 keep-alive 缓存，再次进入时 onMounted 不会触发；
+// 用 onActivated 刷新项目/批次，保证切回本页能看到最新数据
+// （例如在「项目管理」新添加的项目）。
+onActivated(() => {
+  scanner.loadProjects()
+  scanner.loadBatches()
 })
 </script>
 
