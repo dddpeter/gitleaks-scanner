@@ -470,23 +470,37 @@ async fn run_single_scan(
 
             let env_vars = config::read_env_file(&cfg.env_path)
                 .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()));
-            let token = env_vars["GITLAB_TOKEN"].as_str().unwrap_or("");
-            let user = env_vars["GITLAB_USER"].as_str().unwrap_or("");
+            let all_creds = config::read_all_credentials(&env_vars);
+            let (platform, creds) = match config::resolve_creds_for_repo(&git_url, &all_creds) {
+                Some(resolved) => resolved,
+                None => {
+                    let host = config::url_host(&git_url);
+                    let msg = if host.is_empty() {
+                        format!(
+                            "未匹配到代码平台凭据（仓库 URL 非 http/https，无法自动匹配）：{}",
+                            git_url
+                        )
+                    } else {
+                        format!(
+                            "未为仓库主机 {} 配置凭据，请在「设置 → 代码平台凭据」中填写对应平台",
+                            host
+                        )
+                    };
+                    let _ = db.update_task(task_id, "failed", 0, 0, &msg);
+                    let _ = app.emit(
+                        "scan-progress",
+                        json!({
+                            "task_id": task_id, "project": &project_name,
+                            "status": "failed", "message": msg, "count": 0,
+                        }),
+                    );
+                    return Ok(());
+                }
+            };
+            let user = creds.user.as_str();
+            let token = creds.token.as_str();
 
-            if token.is_empty() || user.is_empty() {
-                let msg = "未配置 GitLab 凭据 (GITLAB_USER/GITLAB_TOKEN)，请在设置页填写";
-                let _ = db.update_task(task_id, "failed", 0, 0, msg);
-                let _ = app.emit(
-                    "scan-progress",
-                    json!({
-                        "task_id": task_id, "project": &project_name,
-                        "status": "failed", "message": msg, "count": 0,
-                    }),
-                );
-                return Ok(());
-            }
-
-            let auth_url = if !token.is_empty() && !user.is_empty() && git_url.starts_with("http") {
+            let auth_url = if git_url.starts_with("http") {
                 if let Some(rest) = git_url.strip_prefix("http://") {
                     format!("http://{}:{}@{}", user, token, rest)
                 } else if let Some(rest) = git_url.strip_prefix("https://") {
@@ -497,6 +511,12 @@ async fn run_single_scan(
             } else {
                 git_url.clone()
             };
+            log::info!(
+                "clone {}: matched platform '{}' for host '{}'",
+                project_name,
+                platform,
+                config::url_host(&git_url)
+            );
 
             if tokio::fs::metadata(&local_dir).await.is_ok() {
                 let _ = tokio::fs::remove_dir_all(&local_dir).await;

@@ -102,6 +102,11 @@ pub fn run() {
             commands::analyze_findings_batch,
             commands::analyze_single_finding,
             commands::test_ai_connection,
+            // Git Credentials (multi-platform)
+            commands::get_git_credentials,
+            commands::save_git_credentials,
+            commands::clear_git_credentials,
+            commands::test_git_connection,
             // Reports
             commands::generate_report,
         ])
