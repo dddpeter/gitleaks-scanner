@@ -51,17 +51,17 @@
                       <div v-if="!envCheck.git" style="margin-bottom: 4px">未检测到 <strong>git</strong>，请安装后重启应用</div>
                       <div v-if="!envCheck.gitleaks" style="margin-bottom: 4px">未检测到 <strong>gitleaks</strong>，请安装后重启应用</div>
                       <div v-if="!envCheck.token_set">
-                        未配置 GitLab 凭据，请前往
-                        <n-button text type="primary" size="small" @click="goSettings">设置页</n-button>
-                        填写 GITLAB_USER / GITLAB_TOKEN（配置目录：{{ envCheck.config_dir }}）
+                        未配置代码平台凭据，请前往
+                        <n-button text type="primary" size="small" @click="goGitlabSettings">设置页 → 凭据配置</n-button>
+                        选择平台并填写
                       </div>
                     </n-alert>
                     <router-view v-slot="{ Component }">
                       <!--
-                        缓存 Scan / FalsePositives 两个高危页面（virtual-scroll 表格密集）
-                        避免每次菜单点击都重新 mount n-data-table，进一步减少 ResizeObserver 抖动
+                        缓存表格密集页面（virtual-scroll），避免每次菜单点击都重新
+                        mount n-data-table，进一步减少 ResizeObserver 抖动。
                       -->
-                      <keep-alive :include="['Scan', 'FalsePositives']">
+                      <keep-alive :include="['Scan', 'FalsePositives', 'Team']">
                         <component :is="Component" />
                       </keep-alive>
                     </router-view>
@@ -90,7 +90,7 @@ import {
   ShieldOutline, Moon, Sunny,
   GridOutline, FolderOutline, SpeedometerOutline,
   SearchOutline, FilterOutline, GitCompareOutline,
-  DocumentTextOutline, SettingsOutline,
+  DocumentTextOutline, SettingsOutline, PeopleOutline,
 } from '@vicons/ionicons5'
 import { invoke } from '@tauri-apps/api/core'
 import { useScannerStore } from './stores/scanner'
@@ -238,6 +238,7 @@ const envProblems = computed(() => {
   return p
 })
 function goSettings() { router.push({ name: 'Settings' }) }
+function goGitlabSettings() { goSettings(); setTimeout(() => { const el = document.getElementById('gitlab-section') }, 300) }
 
 const menuOptions: MenuOption[] = [
   { label: '仪表盘', key: 'Dashboard', icon: renderIcon(GridOutline) },
@@ -245,6 +246,7 @@ const menuOptions: MenuOption[] = [
   { label: '扫描管理', key: 'Scan', icon: renderIcon(SpeedometerOutline) },
   { label: '泄露发现', key: 'Findings', icon: renderIcon(SearchOutline) },
   { label: '误报管理', key: 'FalsePositives', icon: renderIcon(FilterOutline) },
+  { label: '团队管理', key: 'Team', icon: renderIcon(PeopleOutline) },
   { label: '历史对比', key: 'History', icon: renderIcon(GitCompareOutline) },
   { label: '报告导出', key: 'Reports', icon: renderIcon(DocumentTextOutline) },
   { type: 'divider', key: 'd1' },

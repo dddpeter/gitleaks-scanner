@@ -83,6 +83,9 @@ pub fn run() {
             commands::get_all_teams,
             commands::get_team_by_author,
             commands::cleanup_no_author,
+            commands::add_team_member,
+            commands::update_team_member,
+            commands::delete_team_member,
             // Demo data
             commands::load_demo_data,
             // Assignments
@@ -102,6 +105,11 @@ pub fn run() {
             commands::analyze_findings_batch,
             commands::analyze_single_finding,
             commands::test_ai_connection,
+            // Git Credentials (multi-platform)
+            commands::get_git_credentials,
+            commands::save_git_credentials,
+            commands::clear_git_credentials,
+            commands::test_git_connection,
             // Reports
             commands::generate_report,
         ])

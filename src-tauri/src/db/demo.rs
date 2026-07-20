@@ -650,10 +650,10 @@ fn build_demo_findings() -> Vec<DemoFinding> {
         f(
             1,
             7,
-            "gitlab-token",
+            "generic-api-key",
             ".gitlab-ci.yml",
             12,
-            "glpat-ABCDEFGHIJKLMNOPQRST",
+            "GITLAB_PLACEHOLDER_TOKEN_0000",
             "alice",
             "c3d4e5c3d4e5c3d4e5c3d4e5c3d4e5c3d4e5c3d4",
             "2026-06-01T16:10:00Z",

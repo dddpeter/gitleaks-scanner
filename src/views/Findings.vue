@@ -159,6 +159,15 @@
         <n-descriptions-item label="Entropy">{{ selectedFinding.entropy }}</n-descriptions-item>
         <n-descriptions-item label="项目">{{ selectedFinding.project_name }}</n-descriptions-item>
         <n-descriptions-item label="作者">{{ selectedFinding.author }}</n-descriptions-item>
+        <n-descriptions-item label="AI 置信度">
+          <n-tag
+            v-if="selectedFinding.ai_confidence"
+            size="small"
+            :bordered="false"
+            :color="{ textColor: '#fff', color: { high: '#18a058', medium: '#f0a020', low: '#d03050' }[selectedFinding.ai_confidence] || '#888' }"
+          >{{ selectedFinding.ai_confidence.toUpperCase() }}</n-tag>
+          <n-text v-else depth="3">-</n-text>
+        </n-descriptions-item>
         <n-descriptions-item label="团队">
           <n-select
             v-model:value="selectedTeam"
@@ -169,6 +178,20 @@
             style="width: 200px"
             @update:value="(v: string) => handleUpdateTeam(selectedFinding!.id, v)"
           />
+        </n-descriptions-item>
+        <n-descriptions-item label="分配人">
+          <n-space align="center" :size="8">
+            <n-select
+              v-model:value="selectedAssigneeId"
+              :options="memberOptions"
+              placeholder="选择负责人"
+              clearable
+              filterable
+              style="width: 200px"
+              @update:value="(v: number) => handleAssignFromDetail(selectedFinding!.id, v)"
+            />
+            <n-button v-if="selectedFinding.assignee_id" size="tiny" type="error" ghost @click="handleUnassign(selectedFinding!)">取消分配</n-button>
+          </n-space>
         </n-descriptions-item>
         <n-descriptions-item label="日期">{{ selectedFinding.commit_date }}</n-descriptions-item>
         <n-descriptions-item label="Commit" :span="2">
@@ -189,6 +212,16 @@
         <n-space>
           <n-button size="small" type="warning" @click="handleMarkStatus(selectedFinding!.id, 'false_positive')">标记误报</n-button>
           <n-button size="small" type="success" @click="handleMarkStatus(selectedFinding!.id, 'confirmed')">标记已确认</n-button>
+          <n-button
+            size="small"
+            type="info"
+            ghost
+            :loading="!!reanalyzingIds[selectedFinding.id]"
+            @click="handleReanalyzeSingle(selectedFinding)"
+          >
+            <template #icon><n-icon><Sparkles /></n-icon></template>
+            AI 重试
+          </n-button>
           <n-button size="small" @click="showDetail = false">关闭</n-button>
         </n-space>
       </template>
@@ -265,12 +298,11 @@ import {
 } from 'naive-ui'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { invoke } from '@tauri-apps/api/core'
-import { open } from '@tauri-apps/plugin-shell'
 import { useFindingsStore, type Finding } from '../stores/findings'
 import SeverityBadge from '../components/SeverityBadge.vue'
 import { SEVERITY_COLORS } from '../components/severityColors'
 import DiffViewer from '../components/DiffViewer.vue'
-import { RefreshOutline, LinkOutline, Sparkles } from '@vicons/ionicons5'
+import { RefreshOutline, Sparkles } from '@vicons/ionicons5'
 
 const darkMode = inject<Ref<boolean>>('darkMode', { value: false } as any)
 const linkColor = computed(() => darkMode.value ? '#58A6FF' : '#4098fc')
@@ -287,6 +319,8 @@ const route = useRoute()
 const showDetail = ref(false)
 const selectedFinding = ref<Finding | null>(null)
 const selectedTeam = ref<string | null>(null)
+// 详情弹窗里的分配人下拉绑定值（打开弹窗时同步当前 assignee_id）。
+const selectedAssigneeId = ref<number | null>(null)
 
 const severityOptions = [
   { label: 'HIGH', value: 'high' },
@@ -320,42 +354,43 @@ const columns = [
   { title: 'Rule', key: 'rule_id', width: 160, ellipsis: { tooltip: true }, sorter: 'default' as const },
   { title: '严重性', key: 'severity', width: 90, render: (row: Finding) => h(SeverityBadge, { severity: row.severity }) },
   { title: '状态', key: 'status', width: 80, render: (row: Finding) => h(NTag, { type: statusTagType(row), size: 'small' }, () => statusLabel(row)) },
-  { title: '文件', key: 'file_path', width: 280, ellipsis: { tooltip: true } },
-  { title: '行号', key: 'start_line', width: 70, align: 'right' as const },
+  { title: '文件', key: 'file_path', width: 300, ellipsis: { tooltip: true } },
   { title: '项目', key: 'project_name', width: 160, ellipsis: { tooltip: true }, sorter: 'default' as const },
-  { title: 'Git URL', key: 'git_url', width: 120, ellipsis: { tooltip: true }, render: (row: Finding) => row.git_url ? h('span', { style: `color: ${linkColor.value}; cursor: pointer; text-decoration: none`, onClick: (e: any) => { e.stopPropagation(); open(row.git_url); navigator.clipboard.writeText(row.git_url).then(() => window.$message?.success('已复制并打开链接')).catch(() => {}) } }, [h(NIcon, { size: 14, style: 'vertical-align: middle' }, () => h(LinkOutline)), ' 打开']) : h(NText, { depth: 3 }, () => '-') },
-  { title: 'Secret', key: 'secret', width: 160, ellipsis: { tooltip: true }, render: (row: Finding) => maskSecret(row.secret) },
-  { title: '作者', key: 'author', width: 120, ellipsis: { tooltip: true } },
-  { title: '团队', key: 'team_name', width: 150, ellipsis: { tooltip: true }, render: (row: any) => h(NTag, { size: 'small', bordered: false, type: row.team_name ? 'info' : 'default' }, { default: () => row.team_name || '-' }) },
-  { title: '分配人', key: 'assignee_name', width: 120, ellipsis: { tooltip: true }, render: (row: Finding) => row.assignee_name ? h(NTag, { size: 'small', bordered: false, type: 'success' }, { default: () => row.assignee_name }) : h(NText, { depth: 3 }, () => '未分配') },
-  { title: 'AI 置信度', key: 'ai_confidence', width: 90, align: 'center' as const, render: (row: Finding) => {
-    if (!row.ai_confidence) return h(NText, { depth: 3 }, () => '-')
-    const colors: Record<string, string> = { high: '#18a058', medium: '#f0a020', low: '#d03050' }
-    const color = colors[row.ai_confidence] || '#888'
-    return h(NTag, { size: 'small', bordered: false, color: { textColor: '#fff', color } }, () => row.ai_confidence?.toUpperCase() || '-')
-  } },
-  { title: '操作', key: 'action', width: 260, fixed: 'right' as const, render: (row: Finding) => h(NSpace, { size: 4, onClick: (e: any) => e.stopPropagation() }, () => [
-    row.assignee_id
-      ? h(NButton, { size: 'tiny', type: 'warning', onClick: () => openAssignDialog(row) }, { default: () => '改派' })
-      : h(NButton, { size: 'tiny', type: 'primary', onClick: () => openAssignDialog(row) }, { default: () => '分配' }),
-    row.assignee_id
-      ? h(NButton, { size: 'tiny', type: 'error', onClick: () => handleUnassign(row) }, { default: () => '取消' })
-      : null,
-    h(NButton, { size: 'tiny', type: 'info', loading: !!reanalyzingIds.value[row.id], onClick: () => handleReanalyzeSingle(row) }, { default: () => 'AI重试' }),
-  ].filter(Boolean) as any) },
-  { title: '日期', key: 'commit_date', width: 170, render: (row: Finding) => fmtDate(row.commit_date) },
-  { title: 'Commit', key: 'commit_sha', width: 100, ellipsis: { tooltip: true }, render: (row: Finding) => h(NTag, { size: 'small', bordered: false }, () => row.commit_sha?.slice(0, 8) || '') },
+  // 责任：团队 / 分配人 合并成一列，紧凑展示。
+  { title: '责任', key: 'owner', width: 180, ellipsis: { tooltip: true }, render: (row: Finding) => h(NSpace, { size: 4, align: 'center', wrapItem: false }, () => {
+    const items: any[] = []
+    items.push(row.team_name
+      ? h(NTag, { size: 'small', bordered: false, type: 'info' }, { default: () => row.team_name })
+      : h(NText, { depth: 3, style: 'font-size: 12px' }, () => '无团队'))
+    items.push(row.assignee_name
+      ? h(NTag, { size: 'small', bordered: false, type: 'success' }, { default: () => row.assignee_name })
+      : h(NText, { depth: 3, style: 'font-size: 12px' }, () => '未分配'))
+    return items
+  }) },
+  { title: '日期', key: 'commit_date', width: 160, sorter: 'default' as const, render: (row: Finding) => fmtDate(row.commit_date) },
+  // 操作精简为单个「详情」入口；分配/改派/AI重试/标记状态 都在详情弹窗里完成。
+  { title: '操作', key: 'action', width: 90, fixed: 'right' as const, render: (row: Finding) => h(NButton, { size: 'tiny', type: 'primary', ghost: true, onClick: () => openDetail(row) }, { default: () => '详情' }) },
 ]
 
-function maskSecret(s: string) {
-  if (!s || s.length <= 8) return s
-  return s.slice(0, 4) + '****' + s.slice(-4)
+// 打开详情弹窗：行点击与「详情」按钮共用此入口。
+function openDetail(row: Finding) {
+  selectedFinding.value = row
+  selectedTeam.value = row.team_name || null
+  selectedAssigneeId.value = row.assignee_id || null
+  showDetail.value = true
 }
 
 function rowProps(row: Finding) {
   return {
     style: row.is_false_positive ? 'opacity: 0.5' : 'cursor: pointer',
-    onClick: () => { selectedFinding.value = row; selectedTeam.value = row.team_name || null; showDetail.value = true },
+    onClick: (e: MouseEvent) => {
+      // 点中复选框 / 按钮 / 链接等交互元素时不弹详情，避免误触。
+      // 这些元素：Naive 的 selection 列复选框(.n-checkbox)、按钮(button/.n-button)、
+      // 链接(a)、以及任何带 data-no-popup 标记的元素。
+      const target = e.target as HTMLElement
+      if (target.closest('.n-checkbox, button, a, [data-no-popup]')) return
+      openDetail(row)
+    },
   }
 }
 
@@ -386,6 +421,23 @@ async function handleUpdateTeam(id: number, teamName: string | null) {
     window.$message?.success(teamName ? `已修改团队为：${teamName}` : '已清除手动团队')
   } catch (e: any) {
     window.$message?.error(e.message || '操作失败')
+  }
+}
+
+// 详情弹窗里直接分配/改派（复用 store.assignFinding，同步本地选中状态）。
+async function handleAssignFromDetail(id: number, assigneeId: number | null) {
+  if (!assigneeId) return
+  try {
+    await store.assignFinding(id, assigneeId, '', '')
+    // 同步弹窗内的对象，避免关闭再打开才看到新分配人。
+    if (selectedFinding.value?.id === id) {
+      const m = store.teamMembers.find(x => x.id === assigneeId)
+      selectedFinding.value.assignee_id = assigneeId
+      selectedFinding.value.assignee_name = m?.nick_name || null
+    }
+    window.$message?.success('已分配')
+  } catch (e: any) {
+    window.$message?.error(e.message || '分配失败')
   }
 }
 
@@ -538,6 +590,12 @@ async function handleAutoAssign() {
 async function handleUnassign(row: Finding) {
   try {
     await store.unassignFinding(row.id)
+    // 同步弹窗内的对象与下拉绑定值。
+    if (selectedFinding.value?.id === row.id) {
+      selectedFinding.value.assignee_id = null
+      selectedFinding.value.assignee_name = null
+      selectedAssigneeId.value = null
+    }
     window.$message?.success('已取消分配')
   } catch (e: any) {
     window.$message?.error(e.message || '取消失败')

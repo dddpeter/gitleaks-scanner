@@ -95,7 +95,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, h } from 'vue'
+// 显式声明组件名，确保 App.vue 中 keep-alive 的 :include="['FalsePositives']" 能稳定匹配。
+defineOptions({ name: 'FalsePositives' })
+import { ref, computed, onMounted, onActivated, h } from 'vue'
 import {
   NCard, NSpace, NDataTable, NModal, NForm, NFormItem,
   NInput, NSelect, NTag, NButton, NText, NIcon, NTabs, NTabPane,
@@ -289,4 +291,8 @@ async function handleReapply() {
 }
 
 onMounted(() => { loadRules(); loadFpFindings() })
+
+// 被 keep-alive 缓存，再次进入时 onMounted 不触发；用 onActivated 刷新，
+// 保证切回本页能看到最新的误报规则与命中（新扫描会产生新发现）。
+onActivated(() => { loadRules(); loadFpFindings() })
 </script>
