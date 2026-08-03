@@ -1,7 +1,29 @@
 use rusqlite::params;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{classify_severity, Database};
+
+/// One row parsed from the false-positive Excel import (per-team detail sheets).
+/// Used as the match key + metadata to write back into `findings`.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct FpImportRow {
+    pub project_name: String,
+    /// Excel「Git仓库地址」, exact-matched against projects.git_url as a guard
+    /// against same-named files across repos.
+    #[serde(default)]
+    pub git_url: String,
+    pub rule_id: String,
+    pub file_path: String,
+    pub start_line: i64,
+    /// 判定分类 raw value, e.g. "误报" / "无需处理" / "已下线（泄露已失效）"
+    pub category: String,
+    /// 判定依据 / 备注, written into findings.fp_rule
+    pub reason: String,
+    /// When the row could not be applied (parse failure / no DB match), set by the caller
+    #[serde(default)]
+    pub miss_reason: String,
+}
 
 impl Database {
     // ========== Findings ==========
@@ -345,5 +367,100 @@ impl Database {
             .map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+
+    /// Apply parsed Excel false-positive rows by matching each row's
+    /// `(git_url, rule_id, start_line)` exactly plus `file_path` as a **suffix**
+    /// of the stored finding path.
+    ///
+    /// - `git_url` pins the repo (guards against same-named files in different
+    ///   repos once file_path loses its repo prefix).
+    /// - `rule_id` + `start_line` pin the leak location precisely.
+    /// - `file_path` suffix match absorbs the workspace/clone-root prefix that
+    ///   differs between the Excel (repo-relative path) and the DB (absolute
+    ///   path under scan_workspace).
+    ///
+    /// Returns `(updated_finding_count, unmatched_rows)`. One Excel row may
+    /// match multiple findings (the same leak recurs across team sheets), so
+    /// `updated` can exceed the unique-row count. Duplicate keys are applied
+    /// once (first occurrence wins for the `fp_rule` note).
+    ///
+    /// Runs in one transaction so a mid-loop error leaves the DB untouched.
+    pub fn apply_false_positives(
+        &self,
+        rows: &[FpImportRow],
+    ) -> Result<(i64, Vec<FpImportRow>), String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+
+        // SQLite UPDATE has no JOIN syntax, so git_url is enforced via an
+        // `IN (SELECT id FROM projects WHERE git_url=?)` subquery.
+        // file_path uses a suffix LIKE so the workspace prefix is ignored;
+        // ESCAPE '\' neutralises any literal %/_ in the path.
+        let mut stmt = tx
+            .prepare(
+                "UPDATE findings SET is_false_positive=1, reviewed=1, fp_rule=?1 \
+                 WHERE rule_id=?2 AND start_line=?3 \
+                 AND file_path LIKE '%' || ?4 ESCAPE '\\' \
+                 AND project_id IN (SELECT id FROM projects WHERE git_url=?5)",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let mut updated: i64 = 0;
+        let mut unmatched: Vec<FpImportRow> = Vec::new();
+        let mut seen: std::collections::HashSet<(String, String, String, i64)> =
+            std::collections::HashSet::new();
+
+        for mut row in rows.iter().cloned() {
+            // Skip keys already applied — the workbook repeats the same leak
+            // across team detail sheets (e.g. 187 of 757 rows). Re-running the
+            // UPDATE would re-count those findings and let later duplicates
+            // overwrite the fp_rule note non-deterministically.
+            let key = (
+                row.git_url.clone(),
+                row.rule_id.clone(),
+                row.file_path.clone(),
+                row.start_line,
+            );
+            if !seen.insert(key) {
+                continue;
+            }
+
+            // Escape LIKE wildcards in the Excel path so they match literally.
+            let escaped_path = row
+                .file_path
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+
+            // Build a readable fp_rule note, e.g. "Excel导入: 系统已下线"
+            let note = format!(
+                "Excel导入: {}",
+                if row.reason.is_empty() {
+                    row.category.clone()
+                } else {
+                    row.reason.clone()
+                }
+            );
+            let changed = stmt
+                .execute(params![
+                    note,
+                    row.rule_id,
+                    row.start_line,
+                    escaped_path,
+                    row.git_url
+                ])
+                .map_err(|e| e.to_string())?;
+            if changed == 0 {
+                row.miss_reason = "数据库未找到匹配 finding".to_string();
+                unmatched.push(row);
+            } else {
+                updated += changed as i64;
+            }
+        }
+
+        drop(stmt);
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok((updated, unmatched))
     }
 }

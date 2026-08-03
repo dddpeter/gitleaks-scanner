@@ -11,6 +11,9 @@
           <n-button size="small" type="warning" @click="handleReapply" :loading="reapplying">
             <template #icon><n-icon><RefreshOutline /></n-icon></template>重新应用所有规则
           </n-button>
+          <n-button size="small" type="info" @click="importXlsx" :loading="importing">
+            <template #icon><n-icon><CloudUploadOutline /></n-icon></template>导入误报清单(Excel)
+          </n-button>
         </n-space>
       </template>
       <n-text depth="3" style="margin-bottom: 8px; display: block">
@@ -91,6 +94,22 @@
         </n-space>
       </template>
     </n-modal>
+
+    <!-- 未匹配条目弹窗 -->
+    <n-modal v-model:show="showUnmatchedModal" preset="card"
+      title="未匹配条目明细（数据库中未找到对应 finding）"
+      style="max-width: 920px">
+      <n-text depth="3" style="margin-bottom: 8px; display: block">
+        共 {{ unmatchedRows.length }} 条 Excel 条目未能匹配到数据库中的 finding。这些条目未被写入，可能是对应仓库尚未扫描，或文件路径/行号已有变动。
+      </n-text>
+      <n-data-table :columns="unmatchedColumns" :data="unmatchedRows" size="small"
+        :max-height="420" virtual-scroll :pagination="{ pageSize: 20 }" />
+      <template #action>
+        <n-space>
+          <n-button @click="showUnmatchedModal = false">关闭</n-button>
+        </n-space>
+      </template>
+    </n-modal>
   </n-space>
 </template>
 
@@ -104,7 +123,8 @@ import {
 } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import { invoke } from '@tauri-apps/api/core'
-import { AddOutline, RefreshOutline, FlaskOutline, CheckmarkCircleOutline, CloseCircleOutline, AlertCircleOutline } from '@vicons/ionicons5'
+import { open as openDialog } from '@tauri-apps/plugin-dialog'
+import { AddOutline, RefreshOutline, FlaskOutline, CheckmarkCircleOutline, CloseCircleOutline, AlertCircleOutline, CloudUploadOutline } from '@vicons/ionicons5'
 
 interface FpRule {
   id: number
@@ -287,6 +307,65 @@ async function handleReapply() {
     window.$message?.error(e.message || '操作失败')
   } finally {
     reapplying.value = false
+  }
+}
+
+// ===== Excel 误报清单导入 =====
+interface UnmatchedRow {
+  project_name: string
+  git_url: string
+  rule_id: string
+  file_path: string
+  start_line: number
+  category: string
+  reason: string
+  miss_reason: string
+}
+const importing = ref(false)
+const showUnmatchedModal = ref(false)
+const unmatchedRows = ref<UnmatchedRow[]>([])
+const unmatchedColumns: DataTableColumns<UnmatchedRow> = [
+  { title: '项目', key: 'project_name', width: 140, ellipsis: { tooltip: true } },
+  { title: 'Git仓库', key: 'git_url', width: 240, ellipsis: { tooltip: true } },
+  { title: '规则', key: 'rule_id', width: 140, ellipsis: { tooltip: true } },
+  { title: '文件路径', key: 'file_path', width: 300, ellipsis: { tooltip: true } },
+  { title: '行号', key: 'start_line', width: 70 },
+  { title: '判定分类', key: 'category', width: 150, ellipsis: { tooltip: true } },
+  { title: '未匹配原因', key: 'miss_reason', width: 200, ellipsis: { tooltip: true } },
+]
+
+async function importXlsx() {
+  const selected = await openDialog({
+    title: '选择误报清单 Excel',
+    filters: [
+      { name: 'Excel', extensions: ['xlsx', 'xls'] },
+    ],
+    multiple: false,
+  })
+  if (!selected) return
+  importing.value = true
+  try {
+    const result = await invoke<{ parsed: number; updated: number; unmatched: UnmatchedRow[] }>(
+      'import_false_positives_xlsx',
+      { filePath: selected },
+    )
+    const parsed = result?.parsed ?? 0
+    const updated = result?.updated ?? 0
+    const unmatched = result?.unmatched ?? []
+    if (unmatched.length > 0) {
+      window.$message?.warning(
+        `解析 ${parsed} 行，已更新 ${updated} 条 finding，其中 ${unmatched.length} 条未匹配`,
+      )
+      unmatchedRows.value = unmatched
+      showUnmatchedModal.value = true
+    } else {
+      window.$message?.success(`解析 ${parsed} 行，已更新 ${updated} 条 finding`)
+    }
+    await loadFpFindings()
+  } catch (e: any) {
+    window.$message?.error(e.message || '导入失败')
+  } finally {
+    importing.value = false
   }
 }
 

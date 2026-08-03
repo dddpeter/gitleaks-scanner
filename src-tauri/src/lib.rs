@@ -60,6 +60,7 @@ pub fn run() {
             commands::batch_mark_confirmed,
             commands::update_finding_status,
             commands::update_finding_team,
+            commands::import_false_positives_xlsx,
             // FP Rules
             commands::get_fp_rules,
             commands::add_fp_rule,
