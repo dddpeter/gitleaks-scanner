@@ -1,6 +1,6 @@
 [package]
 name = "gitleaks-scanner"
-version = "0.1.0"
+version = "0.2.0"
 description = "Gitleaks credential leak scanner with GUI"
 authors = ["Peter Lee <dddpeter@126.com>"]
 license = "MIT"
